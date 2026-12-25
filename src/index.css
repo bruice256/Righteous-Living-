@@ -143,8 +143,10 @@
   }
 
   body {
-    @apply bg-[#f8fafd] dark:bg-[#111318] text-[#1f1f1f] dark:text-[#e3e3e3] antialiased transition-colors duration-200;
-    background-image: radial-gradient(900px 420px at 50% -120px, var(--accent-soft), transparent 72%);
+    @apply bg-[#f6f8fc] dark:bg-[#0f1217] text-[#1f1f1f] dark:text-[#e6eaf2] antialiased transition-colors duration-300;
+    background-image:
+      radial-gradient(960px 440px at 50% -140px, var(--accent-soft), transparent 72%),
+      radial-gradient(640px 320px at 88% 8%, var(--accent-ring), transparent 78%);
     background-repeat: no-repeat;
   }
 

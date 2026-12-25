@@ -545,7 +545,7 @@ export function OwnerStudioView({
     setSaveNotice('');
     try {
       await onSaveAppSettings({
-        appName: brandDraft.appName.trim() || 'Selah',
+        appName: brandDraft.appName.trim() || 'Righteous Living',
         tagline: (brandDraft.tagline || '').trim(),
         organization: (brandDraft.organization || '').trim(),
         welcomeMessage: (brandDraft.welcomeMessage || '').trim(),
@@ -1447,7 +1447,7 @@ export function OwnerStudioView({
 
           <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
             <a
-              href={`/api/export-android-kit?appName=${encodeURIComponent(brandDraft.appName || 'Selah')}&packageId=com.selah.dailyprayer`}
+              href={`/api/export-android-kit?appName=${encodeURIComponent(brandDraft.appName && brandDraft.appName !== 'Selah' ? brandDraft.appName : 'Righteous Living')}&packageId=com.selah.dailyprayer`}
               className="inline-flex items-center gap-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-4 py-2.5 text-xs font-medium transition-colors"
             >
               <Download className="h-4 w-4" />

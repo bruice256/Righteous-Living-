@@ -55,7 +55,7 @@
         "organization": { "type": "string", "maxLength": 100 },
         "welcomeMessage": { "type": "string", "maxLength": 600 },
         "announcement": { "type": "string", "maxLength": 300 },
-        "defaultColorTheme": { "type": "string", "enum": ["blue", "olive", "amber", "plum", "rose"] },
+        "defaultColorTheme": { "type": "string", "enum": ["blue", "olive", "teal", "amber", "plum", "rose"] },
         "contactUrl": { "type": "string", "maxLength": 240 },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -68,7 +68,7 @@
       "type": "object",
       "properties": {
         "displayName": { "type": "string", "maxLength": 80 },
-        "colorTheme": { "type": "string", "enum": ["blue", "olive", "amber", "plum", "rose"] },
+        "colorTheme": { "type": "string", "enum": ["blue", "olive", "teal", "amber", "plum", "rose"] },
         "appearanceMode": { "type": "string", "enum": ["system", "light", "dark"] },
         "fontFamily": { "type": "string", "enum": ["sans", "serif"] },
         "fontSize": { "type": "string", "enum": ["sm", "md", "lg", "xl"] },
@@ -150,6 +150,72 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "createdAt"]
+    },
+    "ChatProfile": {
+      "title": "ChatProfile",
+      "description": "Public-to-signed-in fellowship chat display profile (contains no email or private PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "statusText": { "type": "string", "maxLength": 120 },
+        "bio": { "type": "string", "maxLength": 240 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "updatedAt"]
+    },
+    "ChatDirectoryEntry": {
+      "title": "ChatDirectoryEntry",
+      "description": "Exact-lookup index keyed by SHA-256 hash of lowercased email so users can start chats without exposing email lists.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "updatedAt"]
+    },
+    "ChatRoom": {
+      "title": "ChatRoom",
+      "description": "One-on-one or group fellowship conversation room with bounded member and admin lists.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["direct", "group"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "memberIds": { "type": "array", "description": "Up to 50 participant UIDs." },
+        "adminIds": { "type": "array", "description": "Up to 20 admin UIDs." },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastMessageText": { "type": "string", "maxLength": 200 },
+        "lastMessageBy": { "type": "string", "maxLength": 128 },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "name", "memberIds", "adminIds", "createdBy", "lastMessageAt", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Text or short compressed voice note message inside a fellowship chat room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "type": { "type": "string", "enum": ["text", "voice"] },
+        "text": { "type": "string", "maxLength": 2000 },
+        "voiceData": { "type": "string", "maxLength": 380000 },
+        "voiceMime": { "type": "string", "maxLength": 80 },
+        "voiceDurationSec": { "type": "number" },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToText": { "type": "string", "maxLength": 160 },
+        "replyToSender": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chatId", "senderId", "senderName", "type", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -188,6 +254,22 @@
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Read-only admin allowlist records managed outside the client."
+    },
+    "/chatProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/ChatProfile" },
+      "description": "Non-PII fellowship chat profiles for display names and status lines."
+    },
+    "/chatDirectory/{emailHash}": {
+      "schema": { "$ref": "#/entities/ChatDirectoryEntry" },
+      "description": "Exact-get directory mapping SHA-256 email hash to UID and display name (no list access)."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatRoom" },
+      "description": "Direct and group fellowship chat rooms accessible only to listed members."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Text and short voice note messages inside a chat room, gated by parent room membership."
     }
   }
 }

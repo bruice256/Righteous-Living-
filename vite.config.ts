@@ -15,9 +15,9 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'Selah — Daily Prayer & Audio Sanctuary',
-          short_name: 'Selah',
-          description: 'Daily guided audio-text prayer, meditation, devotion, Bible readings, Bible stories, gospel songs, videos, and resources.',
+          name: 'Righteous Living — Daily Prayer & Bible Sanctuary',
+          short_name: 'Righteous Living',
+          description: 'Daily guided audio-text prayer, meditation, devotion, complete 66-book Bible, Bible stories, gospel songs, videos, fellowship chat, and resources.',
           theme_color: '#1a73e8',
           background_color: '#f8fafd',
           display: 'standalone',

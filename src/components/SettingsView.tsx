@@ -63,7 +63,7 @@ export function SettingsView({
     onUpdatePrefs({ reminderEnabled: enable });
   };
 
-  const downloadKitHref = `/api/export-android-kit?appName=${encodeURIComponent(appSettings.appName || 'Selah')}&packageId=com.selah.dailyprayer`;
+  const downloadKitHref = `/api/export-android-kit?appName=${encodeURIComponent(appSettings.appName && appSettings.appName !== 'Selah' ? appSettings.appName : 'Righteous Living')}&packageId=com.selah.dailyprayer`;
 
   return (
     <div className="max-w-3xl space-y-6 pb-20">

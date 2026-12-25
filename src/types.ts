@@ -133,6 +133,7 @@ export type AppView =
   | 'bible'
   | 'library'
   | 'prayer'
+  | 'chat'
   | 'downloads'
   | 'studio'
   | 'settings';
@@ -283,7 +284,7 @@ export const DEFAULT_PREFS: UserPreferences = {
 };
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  appName: 'Selah',
+  appName: 'Righteous Living',
   tagline: 'Daily walk with Jesus · Aluta Continua',
   organization: 'Talent Bruice · Mystery Nkore',
   welcomeMessage: 'I am the extraordinary Untold — living rightly with God and people, aligned with His will, in love and discipleship.',

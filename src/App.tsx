@@ -49,6 +49,7 @@ import {
   Sunrise,
   Sunset,
   Clock,
+  MessageCircle,
 } from 'lucide-react';
 import { deleteObject, ref as storageRef } from 'firebase/storage';
 import {
@@ -114,6 +115,7 @@ import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { CreatorSection } from './components/CreatorSection';
 import { BibleView } from './components/BibleView';
+import { ChatView } from './components/ChatView';
 
 const PREFS_LOCAL_KEY = 'selah_user_prefs_v1';
 const LOCAL_JOURNAL_KEY = 'selah_local_journal_v1';
@@ -177,7 +179,7 @@ function getCategoryIcon(cat: ContentCategory) {
   }
 }
 
-function SelahApp() {
+function RighteousLivingApp() {
   const isOnline = useOnlineStatus();
 
   const [authReady, setAuthReady] = useState(false);
@@ -231,6 +233,7 @@ function SelahApp() {
   const [toastMsg, setToastMsg] = useState('');
 
   const isOwner = Boolean(user && isOwnerEmail(user.email, emailVerifiedFlag || user.emailVerified));
+  const displayAppName = appSettings.appName && appSettings.appName !== 'Selah' ? appSettings.appName : 'Righteous Living';
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -958,7 +961,7 @@ function SelahApp() {
   ];
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#f8fafd] dark:bg-[#111318] text-[#1f1f1f] dark:text-[#e3e3e3]">
+    <div className="min-h-screen flex flex-col bg-transparent text-[#1f1f1f] dark:text-[#e6eaf2]">
       {/* Desktop & Mobile Top Navigation Bar (Strict 3-zone Top Bar Contract) */}
       <header className="sticky top-0 z-30 h-14 md:h-16 bg-white/88 dark:bg-[#14171d]/88 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
@@ -967,7 +970,7 @@ function SelahApp() {
             onClick={() => setActiveView('today')}
             className="font-display text-lg font-bold tracking-tight text-[#1f1f1f] dark:text-white whitespace-nowrap shrink-0"
           >
-            {appSettings.appName || 'Selah'}
+            {displayAppName}
           </button>
 
           {/* Zone 2: 5 concise single-line nav links (desktop) */}
@@ -996,12 +999,24 @@ function SelahApp() {
             })}
           </nav>
 
-          {/* Zone 3: Primary action */}
+          {/* Zone 3: Primary actions */}
           <div className="flex items-center gap-2 shrink-0">
-            <PWAInstallButton appName={appSettings.appName} compact />
+            <PWAInstallButton appName={displayAppName} compact />
+            <button
+              onClick={() => setActiveView('chat')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'chat'
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+              }`}
+              aria-label="Fellowship Chat"
+            >
+              <MessageCircle className="h-4 w-4" />
+              <span className="hidden sm:inline">Chat</span>
+            </button>
             <button
               onClick={() => setActiveView('settings')}
-              className={`rounded-full px-4 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-full px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
                 activeView === 'settings'
                   ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
                   : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -1125,7 +1140,7 @@ function SelahApp() {
                 <div className="lg:col-span-6 relative rounded-3xl overflow-hidden min-h-[260px] lg:min-h-[360px] bg-slate-200 dark:bg-slate-800">
                   <SafeImage
                     src={featuredSession?.coverImageUrl || GENERATED_IMAGES.hero}
-                    alt={featuredSession?.title || appSettings.appName}
+                    alt={featuredSession?.title || displayAppName}
                     category={featuredSession?.category || 'meditation'}
                     className="w-full h-full object-cover"
                   />
@@ -1684,6 +1699,25 @@ function SelahApp() {
             </motion.div>
           )}
 
+          {/* FELLOWSHIP CHAT VIEW */}
+          {activeView === 'chat' && (
+            <motion.div
+              key="chat"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <ChatView
+                user={user}
+                emailVerified={emailVerifiedFlag || Boolean(user?.emailVerified)}
+                onGoogleSignIn={handleSignIn}
+                onRefreshUser={handleRefreshUser}
+                onNotice={showToast}
+              />
+            </motion.div>
+          )}
+
           {/* SAVED / OFFLINE DOWNLOADS VIEW */}
           {activeView === 'downloads' && (
             <motion.div
@@ -1849,7 +1883,7 @@ function SelahApp() {
               <SettingsView
                 prefs={prefs}
                 onUpdatePrefs={updatePrefs}
-                appSettings={appSettings}
+                appSettings={{ ...appSettings, appName: displayAppName }}
                 offlineCount={offlineRecords.length}
                 offlineBytes={offlineBytes}
                 onClearOffline={handleClearOffline}
@@ -1989,10 +2023,10 @@ function SelahApp() {
       {/* Subtle clean footer (desktop) */}
       <footer className="hidden md:block border-t border-slate-200/70 dark:border-slate-800/70 py-6">
         <div className="max-w-7xl mx-auto px-8 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-          <span>{appSettings.appName} · {CREATOR_PROFILE.name} · {CREATOR_PROFILE.handle} · {CREATOR_PROFILE.motivation}</span>
+          <span>{displayAppName} · {CREATOR_PROFILE.name} · {CREATOR_PROFILE.handle} · {CREATOR_PROFILE.motivation}</span>
           <div className="flex items-center gap-5">
             <a
-              href={`/api/export-android-kit?appName=${encodeURIComponent(appSettings.appName || 'Selah')}&packageId=com.selah.dailyprayer`}
+              href={`/api/export-android-kit?appName=${encodeURIComponent(displayAppName)}&packageId=com.selah.dailyprayer`}
               className="hover:text-[var(--accent)] transition-colors"
             >
               Offline Android APK Kit
@@ -2010,7 +2044,7 @@ function SelahApp() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <SelahApp />
+      <RighteousLivingApp />
     </ErrorBoundary>
   );
 }

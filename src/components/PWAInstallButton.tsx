@@ -7,7 +7,7 @@ interface PWAInstallButtonProps {
   compact?: boolean;
 }
 
-export function PWAInstallButton({ appName = 'Selah', compact = false }: PWAInstallButtonProps) {
+export function PWAInstallButton({ appName = 'Righteous Living', compact = false }: PWAInstallButtonProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 

@@ -576,13 +576,13 @@ export function SessionPlayerModal({
               <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   onClick={() => setFocusMode((f) => !f)}
-                  className={`hidden sm:flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                  className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
                     focusMode
                       ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
                       : 'hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                   aria-label={focusMode ? 'Exit focus mode' : 'Focus reading mode'}
-                  title={focusMode ? 'Show artwork & controls' : 'Zen focus mode'}
+                  title={focusMode ? 'Show artwork & controls' : 'Expand synced text'}
                 >
                   {focusMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
                 </button>
@@ -609,9 +609,13 @@ export function SessionPlayerModal({
 
             {/* Body */}
             <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-              {/* Left Column (hidden cleanly in Focus Mode) */}
+              {/* Left Column (compact on mobile so synced text gets most of the screen; full artwork on lg+) */}
               {!focusMode && (
-                <div className="lg:w-[40%] xl:w-[37%] shrink-0 overflow-y-auto px-5 sm:px-8 py-5 lg:py-8 border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-slate-800/80 bg-white/50 dark:bg-[#13161c]/50">
+                <div
+                  className={`lg:w-[40%] xl:w-[37%] shrink-0 overflow-y-auto px-4 sm:px-8 py-3 lg:py-8 border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-slate-800/80 bg-white/50 dark:bg-[#13161c]/50 lg:max-h-none ${
+                    panel !== 'none' || isVideo ? 'max-h-[55vh]' : 'max-h-[34vh] sm:max-h-[40vh]'
+                  }`}
+                >
                   <div className="max-w-md mx-auto">
                     {isVideo ? (
                       <div className="relative overflow-hidden rounded-2xl bg-black aspect-video shadow-sm">
@@ -634,39 +638,75 @@ export function SessionPlayerModal({
                         />
                       </div>
                     ) : (
-                      <div className="relative overflow-hidden rounded-3xl aspect-[16/10] lg:aspect-[4/3] bg-slate-200 dark:bg-slate-800 shadow-sm">
-                        <SafeImage
-                          src={item.coverImageUrl || cat.defaultCover}
-                          alt={item.title}
-                          category={item.category}
-                          className="w-full h-full object-cover"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/68 via-black/15 to-transparent" />
-                        <div className="absolute bottom-4 left-4 right-4 text-white">
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="text-xs opacity-90 truncate">
-                              {formatDisplayDate(item.publishDate)}
-                              {item.speaker ? ` · ${item.speaker}` : ''}
-                            </p>
+                      <>
+                        {/* Compact mobile header (thumbnail + title side-by-side) */}
+                        <div className="flex lg:hidden items-center gap-3">
+                          <div className="relative overflow-hidden rounded-2xl h-16 w-16 shrink-0 bg-slate-200 dark:bg-slate-800 shadow-sm">
+                            <SafeImage
+                              src={item.coverImageUrl || cat.defaultCover}
+                              alt={item.title}
+                              category={item.category}
+                              className="w-full h-full object-cover"
+                            />
                             {isPlaying && (
-                              <span className="flex items-end gap-[3px] h-3.5 shrink-0" aria-hidden="true">
-                                <span className="w-[3px] h-full rounded-full bg-white eq-bar" />
-                                <span className="w-[3px] h-full rounded-full bg-white eq-bar eq-bar-2" />
-                                <span className="w-[3px] h-full rounded-full bg-white eq-bar eq-bar-3" />
+                              <span className="absolute bottom-1.5 right-1.5 flex items-end gap-[2px] h-3 bg-black/50 px-1 py-0.5 rounded" aria-hidden="true">
+                                <span className="w-[2px] h-full rounded-full bg-white eq-bar" />
+                                <span className="w-[2px] h-full rounded-full bg-white eq-bar eq-bar-2" />
+                                <span className="w-[2px] h-full rounded-full bg-white eq-bar eq-bar-3" />
                               </span>
                             )}
                           </div>
-                          {isTemplatePreview && (
-                            <p className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] bg-black/45 backdrop-blur-sm px-2.5 py-1 rounded-full">
-                              <Mic className="h-3 w-3" />
-                              Built-in offline preview · Replace anytime in Studio
+                          <div className="min-w-0 flex-1">
+                            <h1 className="font-display text-base font-semibold tracking-tight leading-snug truncate">
+                              {item.title}
+                            </h1>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                              {item.subtitle || `${formatDisplayDate(item.publishDate)}${item.speaker ? ` · ${item.speaker}` : ''}`}
                             </p>
-                          )}
+                            {isTemplatePreview && (
+                              <p className="mt-0.5 inline-flex items-center gap-1 text-[10px] text-[var(--accent)]">
+                                <Mic className="h-2.5 w-2.5" />
+                                Offline preview
+                              </p>
+                            )}
+                          </div>
                         </div>
-                      </div>
+
+                        {/* Full desktop artwork */}
+                        <div className="hidden lg:block relative overflow-hidden rounded-3xl aspect-[4/3] bg-slate-200 dark:bg-slate-800 shadow-sm">
+                          <SafeImage
+                            src={item.coverImageUrl || cat.defaultCover}
+                            alt={item.title}
+                            category={item.category}
+                            className="w-full h-full object-cover"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/68 via-black/15 to-transparent" />
+                          <div className="absolute bottom-4 left-4 right-4 text-white">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-xs opacity-90 truncate">
+                                {formatDisplayDate(item.publishDate)}
+                                {item.speaker ? ` · ${item.speaker}` : ''}
+                              </p>
+                              {isPlaying && (
+                                <span className="flex items-end gap-[3px] h-3.5 shrink-0" aria-hidden="true">
+                                  <span className="w-[3px] h-full rounded-full bg-white eq-bar" />
+                                  <span className="w-[3px] h-full rounded-full bg-white eq-bar eq-bar-2" />
+                                  <span className="w-[3px] h-full rounded-full bg-white eq-bar eq-bar-3" />
+                                </span>
+                              )}
+                            </div>
+                            {isTemplatePreview && (
+                              <p className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] bg-black/45 backdrop-blur-sm px-2.5 py-1 rounded-full">
+                                <Mic className="h-3 w-3" />
+                                Built-in offline preview · Replace anytime in Studio
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </>
                     )}
 
-                    <div className="mt-5">
+                    <div className={`${isVideo ? 'mt-3' : 'hidden lg:block mt-5'}`}>
                       <h1 className="font-display text-xl sm:text-2xl font-semibold tracking-tight leading-snug text-balance">
                         {item.title}
                       </h1>
@@ -682,8 +722,8 @@ export function SessionPlayerModal({
                       )}
                     </div>
 
-                    {/* Quick Action Bar */}
-                    <div className="mt-5 flex flex-wrap items-center gap-2">
+                    {/* Quick Action Bar (single scrollable row on mobile to preserve transcript space) */}
+                    <div className="mt-2.5 lg:mt-5 flex items-center gap-2 overflow-x-auto no-scrollbar lg:flex-wrap lg:overflow-visible pb-0.5">
                       <button
                         onClick={() => onToggleOffline(item)}
                         className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
@@ -775,7 +815,7 @@ export function SessionPlayerModal({
                     </div>
 
                     {isTemplatePreview && (
-                      <div className="mt-4 flex items-center justify-between rounded-2xl bg-[var(--surface-tint)] px-4 py-3 text-xs">
+                      <div className="mt-2.5 lg:mt-4 flex items-center justify-between rounded-2xl bg-[var(--surface-tint)] px-3.5 py-2 lg:px-4 lg:py-3 text-xs">
                         <span className="text-slate-600 dark:text-slate-300">
                           Playback: <strong className="font-semibold text-[#1f1f1f] dark:text-white">{useSpeechPreview ? 'Read-Aloud Voice' : 'Timed Visual Sync'}</strong>
                         </span>
@@ -1071,10 +1111,10 @@ export function SessionPlayerModal({
                       setFollowScroll(false);
                     }
                   }}
-                  className="flex-1 overflow-y-auto px-5 sm:px-10 lg:px-14 py-8"
+                  className="flex-1 overflow-y-auto px-4 sm:px-10 lg:px-14 py-5 sm:py-8"
                 >
                   {cues.length > 0 ? (
-                    <div className={`${focusMode ? 'max-w-3xl' : 'max-w-2xl'} mx-auto space-y-3 pb-24`}>
+                    <div className={`${focusMode ? 'max-w-3xl' : 'max-w-2xl'} mx-auto space-y-3 pt-2 pb-28`}>
                       {cues.map((cue, idx) => {
                         const isActive = idx === activeCueIndex && (isPlaying || currentTime > 0);
                         const isPast = idx < activeCueIndex;
@@ -1196,10 +1236,10 @@ export function SessionPlayerModal({
                       autoScrollLockRef.current = false;
                       cueRefs.current[Math.max(0, activeCueIndex)]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     }}
-                    className="absolute bottom-5 right-6 inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-medium text-[var(--accent-fg)] shadow-lg hover:bg-[var(--accent-hover)] transition-colors"
+                    className="absolute bottom-3 right-4 inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-[11px] font-medium text-[var(--accent-fg)] shadow-lg hover:bg-[var(--accent-hover)] transition-colors"
                   >
-                    <AlignCenter className="h-3.5 w-3.5" />
-                    Re-sync with audio
+                    <AlignCenter className="h-3 w-3" />
+                    Re-sync
                   </button>
                 )}
               </div>

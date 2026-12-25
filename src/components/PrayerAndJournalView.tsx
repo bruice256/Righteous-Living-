@@ -1,20 +1,26 @@
 import { useState } from 'react';
-import { Heart, Trash2, Send, PenLine, Wind, Quote } from 'lucide-react';
+import { Heart, Trash2, Send, PenLine, Quote } from 'lucide-react';
 import type {
+  ContentItem,
   JournalEntry,
   JournalMood,
   PrayerCategory,
   PrayerRequestItem,
   SavedQuote,
 } from '../types';
-import { ambientEngine } from '../lib/ambientAudio';
 import { ExamenView } from './ExamenView';
+import { GuidedPrayerView } from './GuidedPrayerView';
+import { ScriptureText } from './ScriptureText';
+import type { BibleRefTarget } from '../lib/bibleRefParser';
 
 interface PrayerAndJournalViewProps {
+  items: ContentItem[];
   isSignedIn: boolean;
   isOwner: boolean;
   currentUid?: string;
   onSignIn: () => void;
+  onSaveItem: (item: Omit<ContentItem, 'createdAt' | 'updatedAt'>, isNew: boolean) => Promise<void>;
+  onDeleteItem: (item: ContentItem) => Promise<void>;
   prayerRequests: PrayerRequestItem[];
   amenCounts: Record<string, number>;
   myAmens: Record<string, boolean>;
@@ -26,6 +32,7 @@ interface PrayerAndJournalViewProps {
   onDeleteJournal: (entryId: string) => Promise<void>;
   savedQuotes: SavedQuote[];
   onDeleteQuote: (quoteId: string) => void;
+  onOpenBibleRef?: (target: BibleRefTarget) => void;
 }
 
 const PRAYER_CATEGORIES: { id: PrayerCategory; label: string }[] = [
@@ -37,18 +44,14 @@ const PRAYER_CATEGORIES: { id: PrayerCategory; label: string }[] = [
   { id: 'other', label: 'Other' },
 ];
 
-const LECTIO_STEPS = [
-  { title: 'Lectio · Read', desc: 'Read a short scripture passage slowly twice, listening for one word or phrase.' },
-  { title: 'Meditatio · Reflect', desc: 'Turn that single phrase over gently. Why does it catch your attention today?' },
-  { title: 'Oratio · Pray', desc: 'Respond honestly to God from what you noticed — gratitude, longing, or help.' },
-  { title: 'Contemplatio · Rest', desc: 'Sit quietly for one minute without words, resting in God’s presence.' },
-];
-
 export function PrayerAndJournalView({
+  items,
   isSignedIn,
   isOwner,
   currentUid,
   onSignIn,
+  onSaveItem,
+  onDeleteItem,
   prayerRequests,
   amenCounts,
   myAmens,
@@ -60,8 +63,9 @@ export function PrayerAndJournalView({
   onDeleteJournal,
   savedQuotes,
   onDeleteQuote,
+  onOpenBibleRef,
 }: PrayerAndJournalViewProps) {
-  const [subTab, setSubTab] = useState<'examen' | 'breathe' | 'journal' | 'quotes' | 'wall'>('examen');
+  const [subTab, setSubTab] = useState<'guided' | 'examen' | 'journal' | 'quotes' | 'wall'>('guided');
   const [body, setBody] = useState('');
   const [category, setCategory] = useState<PrayerCategory>('guidance');
   const [isAnonymous, setIsAnonymous] = useState(false);
@@ -70,31 +74,6 @@ export function PrayerAndJournalView({
   const [jNote, setJNote] = useState('');
   const [jMood, setJMood] = useState<JournalMood>('peaceful');
   const [savingJournal, setSavingJournal] = useState(false);
-
-  const [breathActive, setBreathActive] = useState(false);
-  const [breathPhase, setBreathPhase] = useState<'Inhale' | 'Hold' | 'Exhale'>('Inhale');
-  const [breathTimerId, setBreathTimerId] = useState<number | null>(null);
-
-  const toggleBreath = () => {
-    if (breathActive) {
-      if (breathTimerId) window.clearInterval(breathTimerId);
-      setBreathTimerId(null);
-      setBreathActive(false);
-      ambientEngine.stop();
-      return;
-    }
-    setBreathActive(true);
-    setBreathPhase('Inhale');
-    ambientEngine.playBell();
-    ambientEngine.start('warm_pad', 0.2);
-    let step = 0;
-    const id = window.setInterval(() => {
-      step = (step + 1) % 3;
-      setBreathPhase(step === 0 ? 'Inhale' : step === 1 ? 'Hold' : 'Exhale');
-      if (step === 0) ambientEngine.playBell();
-    }, 4000);
-    setBreathTimerId(id);
-  };
 
   const handlePrayerSubmit = async () => {
     if (!isSignedIn) {
@@ -129,15 +108,15 @@ export function PrayerAndJournalView({
           Prayer & Reflection
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Daily Examen, Breath & Lectio Divina, offline journal, saved quotes, and community prayer wall.
+          Daily Prayer, Daily Examen, offline journal, saved quotes, and community prayer wall.
         </p>
       </div>
 
       {/* Horizontal scrollable sub-navigation tabs */}
       <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800/70 rounded-xl w-fit max-w-full overflow-x-auto no-scrollbar">
         {[
+          { id: 'guided', label: 'Daily Prayer' },
           { id: 'examen', label: 'Daily Examen' },
-          { id: 'breathe', label: 'Breath & Lectio' },
           { id: 'journal', label: `Journal (${journalEntries.length})` },
           { id: 'quotes', label: `Quotes (${savedQuotes.length})` },
           { id: 'wall', label: `Prayer Wall (${prayerRequests.length})` },
@@ -156,72 +135,30 @@ export function PrayerAndJournalView({
         ))}
       </div>
 
-      {/* Daily Examen (Works 100% offline!) */}
-      {subTab === 'examen' && (
-        <ExamenView onSaveToJournal={onSaveStandaloneJournal} />
+      {/* Empty owner-upload 6-stage Daily Prayer template */}
+      {subTab === 'guided' && (
+        <GuidedPrayerView
+          items={items}
+          isOwner={isOwner}
+          currentUid={currentUid}
+          onSaveItem={onSaveItem}
+          onDeleteItem={onDeleteItem}
+          onSaveToJournal={onSaveStandaloneJournal}
+          onOpenBibleRef={onOpenBibleRef}
+        />
       )}
 
-      {/* Breath Prayer + Lectio Divina Guide (Works 100% offline!) */}
-      {subTab === 'breathe' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-6 rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-8 text-center">
-            <div className="mx-auto mb-6 relative flex h-44 w-44 items-center justify-center">
-              <div
-                className="absolute inset-0 rounded-full bg-[var(--accent-soft)] transition-transform duration-[3800ms] ease-in-out"
-                style={{
-                  transform: breathActive
-                    ? breathPhase === 'Inhale'
-                      ? 'scale(1.08)'
-                      : breathPhase === 'Hold'
-                        ? 'scale(1.08)'
-                        : 'scale(0.72)'
-                    : 'scale(0.85)',
-                }}
-              />
-              <div className="relative z-10 flex flex-col items-center">
-                <Wind className="h-6 w-6 text-[var(--accent)] mb-1" />
-                <span className="font-display text-xl font-semibold">
-                  {breathActive ? breathPhase : 'Be Still'}
-                </span>
-                <span className="text-xs text-slate-500 mt-1">
-                  {breathActive ? '4 seconds' : '4 · 4 · 4 rhythm'}
-                </span>
-              </div>
-            </div>
-
-            <p className="font-reading-serif text-lg leading-relaxed text-slate-700 dark:text-slate-300">
-              {breathPhase === 'Inhale' && '“Be still, and know...”'}
-              {breathPhase === 'Hold' && '“...that I am...”'}
-              {breathPhase === 'Exhale' && '“...God.” (Psalm 46:10)'}
-            </p>
-
-            <button
-              onClick={toggleBreath}
-              className="mt-7 rounded-full bg-[var(--accent)] px-8 py-3 text-sm font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] transition-colors"
-            >
-              {breathActive ? 'Stop Session' : 'Begin Breath Prayer'}
-            </button>
-          </div>
-
-          <div className="lg:col-span-6 rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-4">
-            <h2 className="font-display text-lg font-semibold">Lectio Divina Guide</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              A slow four-movement Christian practice for listening to scripture — available offline anytime.
-            </p>
-            <div className="space-y-3 pt-1">
-              {LECTIO_STEPS.map((st, i) => (
-                <div key={st.title} className="rounded-2xl bg-[var(--surface-tint)] p-4">
-                  <p className="text-xs font-semibold text-[var(--accent)]">
-                    0{i + 1}. {st.title}
-                  </p>
-                  <p className="mt-1 text-sm leading-relaxed text-slate-700 dark:text-slate-300">
-                    {st.desc}
-                  </p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+      {/* Empty owner-upload continuous Daily Examen template */}
+      {subTab === 'examen' && (
+        <ExamenView
+          items={items}
+          isOwner={isOwner}
+          currentUid={currentUid}
+          onSaveItem={onSaveItem}
+          onDeleteItem={onDeleteItem}
+          onSaveToJournal={onSaveStandaloneJournal}
+          onOpenBibleRef={onOpenBibleRef}
+        />
       )}
 
       {/* Journal (Works offline via localStorage, syncs to Firestore when signed in!) */}
@@ -298,7 +235,7 @@ export function PrayerAndJournalView({
                     </button>
                   </div>
                   <p className="mt-2 font-reading-serif text-base leading-relaxed whitespace-pre-wrap">
-                    {entry.note}
+                    <ScriptureText text={entry.note} onOpenBibleRef={onOpenBibleRef} />
                   </p>
                 </div>
               ))
@@ -324,13 +261,18 @@ export function PrayerAndJournalView({
                   <div>
                     <Quote className="h-5 w-5 text-[var(--accent)] opacity-70 mb-2" />
                     <p className="font-reading-serif text-base sm:text-lg leading-relaxed">
-                      “{q.text}”
+                      “<ScriptureText text={q.text} onOpenBibleRef={onOpenBibleRef} />”
                     </p>
                   </div>
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500 pt-2 border-t border-slate-100 dark:border-slate-800">
                     <span className="truncate">
                       {q.sourceTitle}
-                      {q.scriptureRef ? ` · ${q.scriptureRef}` : ''}
+                      {q.scriptureRef && (
+                        <>
+                          {' · '}
+                          <ScriptureText text={q.scriptureRef} onOpenBibleRef={onOpenBibleRef} />
+                        </>
+                      )}
                     </span>
                     <button
                       onClick={() => onDeleteQuote(q.id)}
@@ -432,7 +374,9 @@ export function PrayerAndJournalView({
                         </button>
                       )}
                     </div>
-                    <p className="mt-2.5 text-sm leading-relaxed whitespace-pre-wrap">{req.body}</p>
+                    <p className="mt-2.5 text-sm leading-relaxed whitespace-pre-wrap">
+                      <ScriptureText text={req.body} onOpenBibleRef={onOpenBibleRef} />
+                    </p>
                     <div className="mt-4">
                       <button
                         onClick={() => (isSignedIn ? void onToggleAmen(req.id) : onSignIn())}

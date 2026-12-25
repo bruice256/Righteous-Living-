@@ -260,7 +260,7 @@ export const COLOR_THEMES: { id: ColorTheme; label: string; swatch: string; soft
 
 export const AMBIENT_PRESETS: { id: AmbientPreset; label: string; description: string }[] = [
   { id: 'none', label: 'Silence', description: 'Voice or media only' },
-  { id: 'warm_pad', label: 'Warm Pad', description: 'Soft harmonic chord bed' },
+  { id: 'warm_pad', label: 'Soft Instrumental', description: 'Continuous calming prayer chords & keys' },
   { id: 'soft_rain', label: 'Soft Rain', description: 'Gentle filtered rainfall' },
   { id: 'dawn_chime', label: 'Dawn Breeze', description: 'Airy shimmer & harmonic warmth' },
   { id: 'gentle_drone', label: 'Cathedral Hum', description: 'Deep contemplative cello tone' },

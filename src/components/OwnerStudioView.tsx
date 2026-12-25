@@ -46,6 +46,8 @@ import {
 } from '../lib/transcriptParser';
 import {
   auth,
+  ensureFreshAuthToken,
+  extractFriendlyErrorMessage,
   isOwnerAddress,
   resendVerificationEmail,
 } from '../lib/firebase';
@@ -361,6 +363,7 @@ export function OwnerStudioView({
     setUploadingMedia(true);
     setUploadProgress(0);
     try {
+      await ensureFreshAuthToken(false);
       const uploaded = await uploadMediaToFirestore(file, (pct) => setUploadProgress(pct));
       let detectedType: MediaType = draft.mediaType;
       if (uploaded.mimeType.startsWith('audio/')) detectedType = 'audio';
@@ -398,7 +401,7 @@ export function OwnerStudioView({
         durationSec: detectedDuration || prev.durationSec,
       }));
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Upload failed.');
+      setUploadError(extractFriendlyErrorMessage(err, 'Upload failed.'));
     } finally {
       setUploadingMedia(false);
       setUploadProgress(null);
@@ -413,7 +416,7 @@ export function OwnerStudioView({
       const dataUrl = await compressCoverImageToDataUrl(file);
       setDraft((prev) => ({ ...prev, coverImageUrl: dataUrl }));
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Cover upload failed.');
+      setUploadError(extractFriendlyErrorMessage(err, 'Cover upload failed.'));
     } finally {
       setUploadingCover(false);
     }
@@ -515,6 +518,7 @@ export function OwnerStudioView({
     setUploadError('');
     setSaveNotice('');
     try {
+      await ensureFreshAuthToken(false);
       const cleanCues = (draft.cues || []).filter((c) => c.text.trim().length > 0).slice(0, 200);
       const maxCueEnd = cleanCues.length ? Math.ceil(cleanCues[cleanCues.length - 1].endSec) : 0;
       await onSaveItem(
@@ -534,7 +538,7 @@ export function OwnerStudioView({
       setTapActive(false);
       setStudioTab('library');
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Could not save session.');
+      setUploadError(extractFriendlyErrorMessage(err, 'Could not save session.'));
     } finally {
       setSaving(false);
     }
@@ -543,7 +547,9 @@ export function OwnerStudioView({
   const handleSaveBranding = async () => {
     setSaving(true);
     setSaveNotice('');
+    setUploadError('');
     try {
+      await ensureFreshAuthToken(false);
       await onSaveAppSettings({
         appName: brandDraft.appName.trim() || 'Righteous Living',
         tagline: (brandDraft.tagline || '').trim(),
@@ -554,6 +560,8 @@ export function OwnerStudioView({
         contactUrl: (brandDraft.contactUrl || '').trim(),
       });
       setSaveNotice('Template branding updated for all listeners.');
+    } catch (err) {
+      setUploadError(extractFriendlyErrorMessage(err, 'Could not update branding.'));
     } finally {
       setSaving(false);
     }
@@ -561,9 +569,13 @@ export function OwnerStudioView({
 
   const handleSeedClick = async () => {
     setSeeding(true);
+    setUploadError('');
     try {
+      await ensureFreshAuthToken(false);
       await onLoadTemplateStarters();
       setSaveNotice('8 starter template sessions loaded. Edit any item to upload your own media.');
+    } catch (err) {
+      setUploadError(extractFriendlyErrorMessage(err, 'Could not load starter templates.'));
     } finally {
       setSeeding(false);
     }
@@ -637,8 +649,8 @@ export function OwnerStudioView({
       )}
 
       {uploadError && (
-        <div className="rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 px-4 py-3 text-sm text-red-700 dark:text-red-300">
-          {uploadError}
+        <div className="rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 px-4 py-3 text-sm text-red-700 dark:text-red-300 max-w-full overflow-hidden break-words leading-relaxed">
+          {extractFriendlyErrorMessage(uploadError)}
         </div>
       )}
 

@@ -61,6 +61,8 @@ import {
   triggerBlobDownload,
 } from '../lib/firestoreMedia';
 import { SafeImage } from './SafeImage';
+import { ScriptureText } from './ScriptureText';
+import type { BibleRefTarget } from '../lib/bibleRefParser';
 
 interface SessionPlayerModalProps {
   item: ContentItem;
@@ -86,6 +88,7 @@ interface SessionPlayerModalProps {
   onRequestSignIn: () => void;
   onPlaybackMeta?: (state: { isPlaying: boolean; currentTime: number; duration: number }) => void;
   externalToggleSignal?: number;
+  onOpenBibleRef?: (target: BibleRefTarget) => void;
 }
 
 const SPEEDS = [0.75, 0.9, 1, 1.25, 1.5, 2];
@@ -122,11 +125,13 @@ export function SessionPlayerModal({
   onRequestSignIn,
   onPlaybackMeta,
   externalToggleSignal = 0,
+  onOpenBibleRef,
 }: SessionPlayerModalProps) {
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const cueRefs = useRef<Array<HTMLDivElement | null>>([]);
   const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
   const autoScrollLockRef = useRef(false);
+  const manualScrollResumeTimerRef = useRef<number | null>(null);
   const lastSavedRef = useRef(0);
   const synthTimerRef = useRef<number | null>(null);
   const smoothRafRef = useRef<number | null>(null);
@@ -362,14 +367,52 @@ export function SessionPlayerModal({
 
   const activeCueIndex = useMemo(() => findActiveCueIndex(cues, currentTime), [cues, currentTime]);
 
+  const scrollCueIntoView = useCallback(
+    (idx: number, instant = false) => {
+      const container = transcriptContainerRef.current;
+      const el = cueRefs.current[idx];
+      if (!container || !el) return;
+      const cRect = container.getBoundingClientRect();
+      const eRect = el.getBoundingClientRect();
+      // Keep the active highlighted paragraph comfortably in the upper-middle (~26% from top)
+      // so the previous context line stays visible above and upcoming lines remain visible below.
+      const anchorOffset = Math.min(container.clientHeight * 0.26, 130);
+      const targetTop = container.scrollTop + (eRect.top - cRect.top) - anchorOffset;
+      container.scrollTo({
+        top: Math.max(0, targetTop),
+        behavior: instant || !prefs.animationsEnabled ? 'auto' : 'smooth',
+      });
+    },
+    [prefs.animationsEnabled],
+  );
+
+  const scheduleAutoFollowResume = useCallback(() => {
+    if (manualScrollResumeTimerRef.current !== null) {
+      window.clearTimeout(manualScrollResumeTimerRef.current);
+    }
+    manualScrollResumeTimerRef.current = window.setTimeout(() => {
+      autoScrollLockRef.current = false;
+      setFollowScroll(true);
+      manualScrollResumeTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (manualScrollResumeTimerRef.current !== null) {
+        window.clearTimeout(manualScrollResumeTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (!isOpen || !followScroll || autoScrollLockRef.current) return;
     if (activeCueIndex < 0) return;
-    const el = cueRefs.current[activeCueIndex];
-    if (el) {
-      el.scrollIntoView({ behavior: prefs.animationsEnabled ? 'smooth' : 'auto', block: 'center' });
-    }
-  }, [activeCueIndex, isOpen, followScroll, prefs.animationsEnabled]);
+    const raf = requestAnimationFrame(() => {
+      scrollCueIntoView(activeCueIndex, false);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activeCueIndex, isOpen, followScroll, focusMode, isPlaying, scrollCueIntoView]);
 
   useEffect(() => {
     if (currentTime <= 1) return;
@@ -423,6 +466,8 @@ export function SessionPlayerModal({
     const clamped = Math.max(0, maxD > 0 ? Math.min(maxD, sec) : sec);
     setCurrentTime(clamped);
     lastSpokenCueRef.current = -1;
+    autoScrollLockRef.current = false;
+    setFollowScroll(true);
     if (hasRealMedia && mediaRef.current) {
       mediaRef.current.currentTime = clamped;
     }
@@ -567,7 +612,16 @@ export function SessionPlayerModal({
               <div className="min-w-0 text-center flex-1">
                 <p className="text-xs font-medium text-[var(--accent)] truncate">
                   {cat.label}
-                  {item.scriptureRef ? ` · ${item.scriptureRef}` : ''}
+                  {item.scriptureRef && (
+                    <>
+                      {' · '}
+                      <ScriptureText
+                        text={item.scriptureRef}
+                        onOpenBibleRef={onOpenBibleRef ? (t) => { onMinimize(); onOpenBibleRef(t); } : undefined}
+                        linkClassName="underline decoration-[var(--accent)]/60 underline-offset-2 font-semibold hover:opacity-80 cursor-pointer"
+                      />
+                    </>
+                  )}
                   {item.isBuiltInOffline ? ' · Offline Built-in' : ''}
                 </p>
                 <h2 className="text-sm font-semibold truncate">{item.title}</h2>
@@ -717,7 +771,10 @@ export function SessionPlayerModal({
                       )}
                       {item.summary && (
                         <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300 hidden sm:block">
-                          {item.summary}
+                          <ScriptureText
+                            text={item.summary}
+                            onOpenBibleRef={onOpenBibleRef ? (t) => { onMinimize(); onOpenBibleRef(t); } : undefined}
+                          />
                         </p>
                       )}
                     </div>
@@ -1080,9 +1137,13 @@ export function SessionPlayerModal({
                     {cues.length > 0 && (
                       <button
                         onClick={() => {
+                          if (manualScrollResumeTimerRef.current !== null) {
+                            window.clearTimeout(manualScrollResumeTimerRef.current);
+                            manualScrollResumeTimerRef.current = null;
+                          }
                           setFollowScroll(true);
                           autoScrollLockRef.current = false;
-                          cueRefs.current[Math.max(0, activeCueIndex)]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          scrollCueIntoView(Math.max(0, activeCueIndex), false);
                         }}
                         className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                           followScroll
@@ -1104,17 +1165,19 @@ export function SessionPlayerModal({
                       autoScrollLockRef.current = true;
                       setFollowScroll(false);
                     }
+                    if (isPlaying) scheduleAutoFollowResume();
                   }}
                   onTouchMove={() => {
                     if (followScroll) {
                       autoScrollLockRef.current = true;
                       setFollowScroll(false);
                     }
+                    if (isPlaying) scheduleAutoFollowResume();
                   }}
-                  className="flex-1 overflow-y-auto px-4 sm:px-10 lg:px-14 py-5 sm:py-8"
+                  className="flex-1 overflow-y-auto overscroll-contain relative px-4 sm:px-10 lg:px-14 py-5 sm:py-8"
                 >
                   {cues.length > 0 ? (
-                    <div className={`${focusMode ? 'max-w-3xl' : 'max-w-2xl'} mx-auto space-y-3 pt-2 pb-28`}>
+                    <div className={`${focusMode ? 'max-w-3xl' : 'max-w-2xl'} mx-auto space-y-3 pt-2 pb-[55vh]`}>
                       {cues.map((cue, idx) => {
                         const isActive = idx === activeCueIndex && (isPlaying || currentTime > 0);
                         const isPast = idx < activeCueIndex;
@@ -1194,7 +1257,12 @@ export function SessionPlayerModal({
                                         );
                                       });
                                     })()
-                                  : cue.text}
+                                  : (
+                                    <ScriptureText
+                                      text={cue.text}
+                                      onOpenBibleRef={onOpenBibleRef ? (t) => { onMinimize(); onOpenBibleRef(t); } : undefined}
+                                    />
+                                  )}
                               </p>
                             </button>
 
@@ -1223,7 +1291,10 @@ export function SessionPlayerModal({
                   ) : (
                     <div className="max-w-xl mx-auto py-12 text-center">
                       <p className={`${readingFontClass} ${readingSizeClass} text-slate-600 dark:text-slate-300`}>
-                        {item.summary || 'No synchronized text cues have been added to this session yet.'}
+                        <ScriptureText
+                          text={item.summary || 'No synchronized text cues have been added to this session yet.'}
+                          onOpenBibleRef={onOpenBibleRef ? (t) => { onMinimize(); onOpenBibleRef(t); } : undefined}
+                        />
                       </p>
                     </div>
                   )}
@@ -1232,9 +1303,13 @@ export function SessionPlayerModal({
                 {!followScroll && cues.length > 0 && isPlaying && (
                   <button
                     onClick={() => {
+                      if (manualScrollResumeTimerRef.current !== null) {
+                        window.clearTimeout(manualScrollResumeTimerRef.current);
+                        manualScrollResumeTimerRef.current = null;
+                      }
                       setFollowScroll(true);
                       autoScrollLockRef.current = false;
-                      cueRefs.current[Math.max(0, activeCueIndex)]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      scrollCueIntoView(Math.max(0, activeCueIndex), false);
                     }}
                     className="absolute bottom-3 right-4 inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-[11px] font-medium text-[var(--accent-fg)] shadow-lg hover:bg-[var(--accent-hover)] transition-colors"
                   >

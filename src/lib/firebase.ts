@@ -110,6 +110,47 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export async function ensureFreshAuthToken(forceRefresh = false): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) return;
+  try {
+    await user.getIdToken(forceRefresh);
+  } catch {
+    // Ignore transient token refresh failures when offline
+  }
+}
+
+export function isPermissionDeniedError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code || '';
+  if (code === 'permission-denied') return true;
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return /missing or insufficient permissions|permission[-_\s]?denied/i.test(msg);
+}
+
+export function extractFriendlyErrorMessage(error: unknown, fallback = 'Something went wrong. Please try again.'): string {
+  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  if (!raw) return fallback;
+  let inner = raw;
+  try {
+    const parsed = JSON.parse(raw) as { error?: string };
+    if (parsed && typeof parsed.error === 'string') {
+      inner = parsed.error;
+    }
+  } catch {
+    // Not JSON; continue with raw string
+  }
+  if (/missing or insufficient permissions|permission[-_\s]?denied/i.test(inner)) {
+    return 'Permission needed — your sign-in session was refreshed. Please tap Save again. If it still fails, sign out once and sign back in.';
+  }
+  if (/unavailable|offline|network/i.test(inner)) {
+    return 'You appear to be offline or the connection dropped. Please check your internet and try again.';
+  }
+  if (/quota|resource-exhausted/i.test(inner)) {
+    return 'Free cloud daily quota reached for right now. Please try again shortly.';
+  }
+  return inner.length > 220 ? `${inner.slice(0, 217)}...` : inner;
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -133,7 +174,7 @@ export function handleFirestoreError(
     path,
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  throw new Error(extractFriendlyErrorMessage(errInfo.error));
 }
 
 let connectionTested = false;

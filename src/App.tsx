@@ -61,10 +61,12 @@ import {
 import {
   auth,
   db,
+  ensureFreshAuthToken,
   friendlyAuthError,
   googleProvider,
   handleFirestoreError,
   isOwnerEmail,
+  isPermissionDeniedError,
   OperationType,
   OWNER_EMAIL,
   storage,
@@ -117,6 +119,7 @@ import { CreatorSection } from './components/CreatorSection';
 import { BibleView } from './components/BibleView';
 import { ChatView } from './components/ChatView';
 import { SacredAmbientLayer } from './components/SacredAmbientLayer';
+import { ScriptureText } from './components/ScriptureText';
 import type { BibleRefTarget } from './lib/bibleRefParser';
 
 const PREFS_LOCAL_KEY = 'selah_user_prefs_v1';
@@ -243,6 +246,11 @@ function RighteousLivingApp() {
     setTimeout(() => {
       setToastMsg((prev) => (prev === msg ? '' : prev));
     }, 3000);
+  }, []);
+
+  const openBibleRef = useCallback((target: BibleRefTarget) => {
+    setBibleJumpTarget({ ...target, token: Date.now() });
+    setActiveView('bible');
   }, []);
 
   // Boot Firestore connectivity check
@@ -760,6 +768,20 @@ function RighteousLivingApp() {
     }
   };
 
+  // Helper to run an Owner Firestore write with automatic forced JWT refresh retry on stale token
+  const withFreshOwnerWrite = async <T,>(fn: () => Promise<T>): Promise<T> => {
+    try {
+      await ensureFreshAuthToken(false);
+      return await fn();
+    } catch (err) {
+      if (isPermissionDeniedError(err) && auth.currentUser) {
+        await ensureFreshAuthToken(true);
+        return await fn();
+      }
+      throw err;
+    }
+  };
+
   // Owner CRUD
   const handleSaveContentItem = async (
     item: Omit<ContentItem, 'createdAt' | 'updatedAt'>,
@@ -768,41 +790,43 @@ function RighteousLivingApp() {
     if (!user || !isOwner) return;
     const docRef = doc(db, 'content', item.id);
     try {
-      if (isNew) {
-        const cleanItem = { ...item };
-        delete cleanItem.isBuiltInOffline;
-        await setDoc(docRef, {
-          ...cleanItem,
-          createdBy: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        const updatePayload: Record<string, unknown> = {
-          title: item.title,
-          subtitle: item.subtitle || '',
-          category: item.category,
-          publishDate: item.publishDate,
-          speaker: item.speaker || '',
-          scriptureRef: item.scriptureRef || '',
-          summary: item.summary || '',
-          durationSec: item.durationSec,
-          mediaType: item.mediaType,
-          mediaUrl: item.mediaUrl || '',
-          downloadUrl: item.downloadUrl || '',
-          coverImageUrl: item.coverImageUrl || '',
-          fileName: item.fileName || '',
-          fileSizeBytes: item.fileSizeBytes || 0,
-          mimeType: item.mimeType || '',
-          chunkCount: item.chunkCount || 0,
-          cues: item.cues || [],
-          ambientPreset: item.ambientPreset || 'none',
-          published: item.published,
-          featured: Boolean(item.featured),
-          updatedAt: serverTimestamp(),
-        };
-        await updateDoc(docRef, updatePayload);
-      }
+      await withFreshOwnerWrite(async () => {
+        if (isNew) {
+          const cleanItem = { ...item };
+          delete cleanItem.isBuiltInOffline;
+          await setDoc(docRef, {
+            ...cleanItem,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const updatePayload: Record<string, unknown> = {
+            title: item.title,
+            subtitle: item.subtitle || '',
+            category: item.category,
+            publishDate: item.publishDate,
+            speaker: item.speaker || '',
+            scriptureRef: item.scriptureRef || '',
+            summary: item.summary || '',
+            durationSec: item.durationSec,
+            mediaType: item.mediaType,
+            mediaUrl: item.mediaUrl || '',
+            downloadUrl: item.downloadUrl || '',
+            coverImageUrl: item.coverImageUrl || '',
+            fileName: item.fileName || '',
+            fileSizeBytes: item.fileSizeBytes || 0,
+            mimeType: item.mimeType || '',
+            chunkCount: item.chunkCount || 0,
+            cues: item.cues || [],
+            ambientPreset: item.ambientPreset || 'none',
+            published: item.published,
+            featured: Boolean(item.featured),
+            updatedAt: serverTimestamp(),
+          };
+          await updateDoc(docRef, updatePayload);
+        }
+      });
       await fetchContent(true);
       showToast(isNew ? 'Content published!' : 'Changes saved.');
     } catch (err) {
@@ -813,7 +837,7 @@ function RighteousLivingApp() {
   const handleDeleteContentItem = async (item: ContentItem) => {
     if (!user || !isOwner) return;
     try {
-      await deleteDoc(doc(db, 'content', item.id));
+      await withFreshOwnerWrite(() => deleteDoc(doc(db, 'content', item.id)));
       // Best-effort cleanup of uploaded media file (Firestore chunks, Firebase Storage, or legacy server)
       if (isFirestoreMediaUrl(item.mediaUrl)) {
         void deleteFirestoreMedia(item.mediaUrl);
@@ -841,10 +865,12 @@ function RighteousLivingApp() {
   const handleTogglePublish = async (item: ContentItem) => {
     if (!user || !isOwner) return;
     try {
-      await updateDoc(doc(db, 'content', item.id), {
-        published: !item.published,
-        updatedAt: serverTimestamp(),
-      });
+      await withFreshOwnerWrite(() =>
+        updateDoc(doc(db, 'content', item.id), {
+          published: !item.published,
+          updatedAt: serverTimestamp(),
+        }),
+      );
       setContentItems((prev) =>
         prev.map((c) => (c.id === item.id ? { ...c, published: !c.published } : c)),
       );
@@ -857,26 +883,34 @@ function RighteousLivingApp() {
   const handleLoadTemplateStarters = async () => {
     if (!user || !isOwner) return;
     const starters = buildSampleTemplateItems(user.uid);
-    for (const starter of starters) {
-      if (contentItems.some((c) => c.id === starter.id)) continue;
-      await setDoc(doc(db, 'content', starter.id), {
-        ...starter,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+    try {
+      await withFreshOwnerWrite(async () => {
+        for (const starter of starters) {
+          if (contentItems.some((c) => c.id === starter.id)) continue;
+          await setDoc(doc(db, 'content', starter.id), {
+            ...starter,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
       });
+      await fetchContent(true);
+      showToast('Template starter slots added.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'content');
     }
-    await fetchContent(true);
-    showToast('Template starter slots added.');
   };
 
   const handleSaveAppSettings = async (settings: Omit<AppSettings, 'updatedAt' | 'updatedBy'>) => {
     if (!user || !isOwner) return;
     try {
-      await setDoc(doc(db, 'appConfig', 'settings'), {
-        ...settings,
-        updatedBy: user.uid,
-        updatedAt: serverTimestamp(),
-      });
+      await withFreshOwnerWrite(() =>
+        setDoc(doc(db, 'appConfig', 'settings'), {
+          ...settings,
+          updatedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        }),
+      );
       setAppSettings(settings);
       showToast('Template branding saved.');
     } catch (err) {
@@ -1113,9 +1147,14 @@ function RighteousLivingApp() {
                       {featuredSession ? featuredSession.title : appSettings.tagline || 'Daily guided audio, scripture & stillness'}
                     </h1>
                     <p className="mt-3 text-sm sm:text-base leading-relaxed text-slate-600 dark:text-slate-300 max-w-xl">
-                      {featuredSession
-                        ? featuredSession.summary || featuredSession.subtitle || appSettings.welcomeMessage
-                        : appSettings.welcomeMessage}
+                      <ScriptureText
+                        text={
+                          featuredSession
+                            ? featuredSession.summary || featuredSession.subtitle || appSettings.welcomeMessage
+                            : appSettings.welcomeMessage
+                        }
+                        onOpenBibleRef={openBibleRef}
+                      />
                     </p>
                   </div>
 
@@ -1154,14 +1193,29 @@ function RighteousLivingApp() {
                     alt={featuredSession?.title || displayAppName}
                     category={featuredSession?.category || 'meditation'}
                     className="w-full h-full object-cover"
+                    priority
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
                   <div className="absolute bottom-5 left-5 right-5 flex items-end justify-between gap-4 text-white">
                     <div className="min-w-0">
                       <p className="text-xs opacity-90">
-                        {featuredSession
-                          ? `${CATEGORY_MAP[featuredSession.category].label}${featuredSession.scriptureRef ? ` · ${featuredSession.scriptureRef}` : ''}`
-                          : `${appSettings.organization || 'Template Sanctuary'}`}
+                        {featuredSession ? (
+                          <>
+                            {CATEGORY_MAP[featuredSession.category].label}
+                            {featuredSession.scriptureRef && (
+                              <>
+                                {' · '}
+                                <ScriptureText
+                                  text={featuredSession.scriptureRef}
+                                  onOpenBibleRef={openBibleRef}
+                                  linkClassName="underline decoration-white/75 underline-offset-2 font-medium text-white hover:opacity-85 cursor-pointer"
+                                />
+                              </>
+                            )}
+                          </>
+                        ) : (
+                          `${appSettings.organization || 'Template Sanctuary'}`
+                        )}
                       </p>
                       <p className="mt-1 font-display text-lg font-semibold truncate">
                         {featuredSession ? featuredSession.speaker || 'Text aligned with audio' : 'Synced Text & Audio Ready'}
@@ -1218,18 +1272,14 @@ function RighteousLivingApp() {
                     },
                   },
                   {
-                    label: 'Midday Prayer',
-                    sub: 'Breath & liturgy',
+                    label: 'Daily Prayer',
+                    sub: 'Upload template',
                     Icon: Sun,
-                    onClick: () => {
-                      const target = visibleItems.find((i) => i.category === 'prayer') || visibleItems[0];
-                      if (target) openSession(target);
-                      else setActiveView('prayer');
-                    },
+                    onClick: () => setActiveView('prayer'),
                   },
                   {
                     label: 'Daily Examen',
-                    sub: '5-step evening review',
+                    sub: 'Upload template',
                     Icon: Sunset,
                     onClick: () => setActiveView('prayer'),
                   },
@@ -1391,7 +1441,12 @@ function RighteousLivingApp() {
                           >
                             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                               <span className="text-[var(--accent)] font-medium">{cat.shortLabel}</span>
-                              {item.scriptureRef ? ` · ${item.scriptureRef}` : ''}
+                              {item.scriptureRef && (
+                                <>
+                                  {' · '}
+                                  <ScriptureText text={item.scriptureRef} onOpenBibleRef={openBibleRef} />
+                                </>
+                              )}
                               {item.durationSec > 0 ? ` · ${formatTime(item.durationSec)}` : ''}
                               {item.cues && item.cues.length > 0 ? ` · Synced text` : ''}
                             </p>
@@ -1605,12 +1660,12 @@ function RighteousLivingApp() {
                             </button>
                             {item.scriptureRef && (
                               <p className="mt-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-                                {item.scriptureRef}
+                                <ScriptureText text={item.scriptureRef} onOpenBibleRef={openBibleRef} />
                               </p>
                             )}
                             {item.summary && (
                               <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400 line-clamp-2">
-                                {item.summary}
+                                <ScriptureText text={item.summary} onOpenBibleRef={openBibleRef} />
                               </p>
                             )}
                           </div>
@@ -1692,10 +1747,13 @@ function RighteousLivingApp() {
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             >
               <PrayerAndJournalView
+                items={contentItems}
                 isSignedIn={Boolean(user)}
                 isOwner={isOwner}
                 currentUid={user?.uid}
                 onSignIn={() => void handleSignIn()}
+                onSaveItem={handleSaveContentItem}
+                onDeleteItem={handleDeleteContentItem}
                 prayerRequests={prayerRequests}
                 amenCounts={amenCounts}
                 myAmens={myAmens}
@@ -1707,6 +1765,7 @@ function RighteousLivingApp() {
                 onDeleteJournal={handleDeleteJournal}
                 savedQuotes={savedQuotes}
                 onDeleteQuote={handleDeleteQuote}
+                onOpenBibleRef={openBibleRef}
               />
             </motion.div>
           )}
@@ -1726,10 +1785,7 @@ function RighteousLivingApp() {
                 onGoogleSignIn={handleSignIn}
                 onRefreshUser={handleRefreshUser}
                 onNotice={showToast}
-                onOpenBibleRef={(target) => {
-                  setBibleJumpTarget({ ...target, token: Date.now() });
-                  setActiveView('bible');
-                }}
+                onOpenBibleRef={openBibleRef}
               />
             </motion.div>
           )}
@@ -2033,6 +2089,7 @@ function RighteousLivingApp() {
           onRequestSignIn={() => void handleSignIn()}
           onPlaybackMeta={setMiniMeta}
           externalToggleSignal={toggleSignal}
+          onOpenBibleRef={openBibleRef}
         />
       )}
 

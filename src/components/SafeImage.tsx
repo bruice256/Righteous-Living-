@@ -7,6 +7,7 @@ interface SafeImageProps {
   alt: string;
   category?: ContentCategory;
   className?: string;
+  priority?: boolean;
 }
 
 function getFallbackIcon(category?: ContentCategory) {
@@ -28,7 +29,7 @@ function getFallbackIcon(category?: ContentCategory) {
   }
 }
 
-export function SafeImage({ src, alt, category, className = '' }: SafeImageProps) {
+export function SafeImage({ src, alt, category, className = '', priority = false }: SafeImageProps) {
   const [failed, setFailed] = useState(false);
 
   if (!src || failed) {
@@ -47,6 +48,8 @@ export function SafeImage({ src, alt, category, className = '' }: SafeImageProps
     <img
       src={src}
       alt={alt}
+      loading={priority ? 'eager' : 'lazy'}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}

@@ -144,6 +144,8 @@
 
   body {
     @apply bg-[#f8fafd] dark:bg-[#111318] text-[#1f1f1f] dark:text-[#e3e3e3] antialiased transition-colors duration-200;
+    background-image: radial-gradient(900px 420px at 50% -120px, var(--accent-soft), transparent 72%);
+    background-repeat: no-repeat;
   }
 
   button, a, input, select, textarea {

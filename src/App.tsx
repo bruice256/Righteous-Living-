@@ -31,6 +31,7 @@ import {
   Search,
   Home,
   BookOpen,
+  BookText,
   Heart,
   HardDriveDownload,
   Upload,
@@ -112,6 +113,7 @@ import { PrayerAndJournalView } from './components/PrayerAndJournalView';
 import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { CreatorSection } from './components/CreatorSection';
+import { BibleView } from './components/BibleView';
 
 const PREFS_LOCAL_KEY = 'selah_user_prefs_v1';
 const LOCAL_JOURNAL_KEY = 'selah_local_journal_v1';
@@ -948,6 +950,7 @@ function SelahApp() {
 
   const navItems: { id: AppView; label: string; Icon: typeof Home }[] = [
     { id: 'today', label: 'Today', Icon: Home },
+    { id: 'bible', label: 'Bible', Icon: BookText },
     { id: 'library', label: 'Library', Icon: BookOpen },
     { id: 'prayer', label: 'Prayer', Icon: Heart },
     { id: 'downloads', label: 'Saved', Icon: HardDriveDownload },
@@ -1294,7 +1297,14 @@ function SelahApp() {
                           </div>
                         </div>
                         <div className="p-4">
-                          <h3 className="font-display text-sm font-semibold">{cat.label}</h3>
+                          <h3 className="font-display text-sm font-semibold flex items-center gap-2">
+                            <span
+                              className="h-2 w-2 rounded-full shrink-0"
+                              style={{ backgroundColor: cat.accentHex }}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{cat.label}</span>
+                          </h3>
                           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
                             {cat.description}
                           </p>
@@ -1415,6 +1425,24 @@ function SelahApp() {
               )}
               {/* Personal Host & Vision Section */}
               <CreatorSection />
+            </motion.div>
+          )}
+
+          {/* COMPLETE 66-BOOK BIBLE VIEW (OFFLINE WEB + STREAMING AUDIO + GRN/DBS HUB) */}
+          {activeView === 'bible' && (
+            <motion.div
+              key="bible"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <BibleView
+                prefs={prefs}
+                isOwner={isOwner}
+                onSaveQuote={handleSaveQuote}
+                onToast={showToast}
+              />
             </motion.div>
           )}
 
@@ -1893,7 +1921,7 @@ function SelahApp() {
 
       {/* Mobile Fixed Bottom Navigation Bar (respects thumb zone & <= 15% sticky cap) */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-15 bg-white/92 dark:bg-[#14171d]/92 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800/80 pb-safe">
-        <div className="grid grid-cols-5 h-full items-center">
+        <div className="grid grid-cols-6 h-full items-center">
           {navItems.map(({ id, label, Icon }) => {
             const active = activeView === id;
             return (

@@ -130,6 +130,7 @@ export interface PrayerRequestItem {
 
 export type AppView =
   | 'today'
+  | 'bible'
   | 'library'
   | 'prayer'
   | 'downloads'

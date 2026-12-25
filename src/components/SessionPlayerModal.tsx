@@ -129,6 +129,7 @@ export function SessionPlayerModal({
   const autoScrollLockRef = useRef(false);
   const lastSavedRef = useRef(0);
   const synthTimerRef = useRef<number | null>(null);
+  const smoothRafRef = useRef<number | null>(null);
   const lastSpokenCueRef = useRef(-1);
 
   const cues = useMemo(() => item.cues || [], [item.cues]);
@@ -334,6 +335,30 @@ export function SessionPlayerModal({
       }
     };
   }, [isTemplatePreview, isPlaying, playbackRate, duration, estimatedDuration, loop, cues, speakCue, item, onSaveProgress, prefs.autoAdvance, onNext, sleepMinutes]);
+
+  // 60fps requestAnimationFrame clock for flawless gliding word-by-word highlight on real audio/video
+  useEffect(() => {
+    if (!hasRealMedia || !isPlaying) {
+      if (smoothRafRef.current) {
+        cancelAnimationFrame(smoothRafRef.current);
+        smoothRafRef.current = null;
+      }
+      return;
+    }
+    const tick = () => {
+      if (mediaRef.current && !mediaRef.current.paused) {
+        setCurrentTime(mediaRef.current.currentTime);
+      }
+      smoothRafRef.current = requestAnimationFrame(tick);
+    };
+    smoothRafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (smoothRafRef.current) {
+        cancelAnimationFrame(smoothRafRef.current);
+        smoothRafRef.current = null;
+      }
+    };
+  }, [hasRealMedia, isPlaying]);
 
   const activeCueIndex = useMemo(() => findActiveCueIndex(cues, currentTime), [cues, currentTime]);
 
@@ -1101,8 +1126,35 @@ export function SessionPlayerModal({
                                   {formatTime(cue.startSec)}
                                 </span>
                               </div>
-                              <p className={`${readingFontClass} ${readingSizeClass} ${isActive ? 'font-medium' : 'font-normal'}`}>
-                                {cue.text}
+                              <p className={`${readingFontClass} ${readingSizeClass} ${isActive ? 'font-normal' : 'font-normal'}`}>
+                                {isActive
+                                  ? (() => {
+                                      const words = cue.text.split(/\s+/).filter(Boolean);
+                                      const totalChars = Math.max(1, words.reduce((acc, w) => acc + w.length + 1, 0));
+                                      const targetChar = (cueProgress / 100) * totalChars;
+                                      let cursor = 0;
+                                      return words.map((word, wi) => {
+                                        const start = cursor;
+                                        cursor += word.length + 1;
+                                        const isCurrent = targetChar >= start && targetChar < cursor;
+                                        const isSpoken = targetChar >= cursor;
+                                        return (
+                                          <span
+                                            key={wi}
+                                            className={`inline transition-all duration-150 ${
+                                              isCurrent
+                                                ? 'px-1 -mx-1 rounded-md bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] font-medium'
+                                                : isSpoken
+                                                  ? 'text-[#111827] dark:text-white'
+                                                  : 'text-slate-500/80 dark:text-slate-400/75'
+                                            }`}
+                                          >
+                                            {word}{' '}
+                                          </span>
+                                        );
+                                      });
+                                    })()
+                                  : cue.text}
                               </p>
                             </button>
 

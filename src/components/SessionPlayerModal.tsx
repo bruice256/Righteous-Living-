@@ -322,7 +322,11 @@ export function SessionPlayerModal({
           setIsPlaying(true);
           setMediaError('');
         } catch {
-          setMediaError('Could not stream audio. Check your connection or save it offline.');
+          if (resolvedMediaUrl.startsWith('/api/')) {
+            setMediaError('This audio is stored on the web server. Add your live server URL in Settings → Remote Media Server, or use a direct HTTPS link in Owner Studio.');
+          } else {
+            setMediaError('Could not stream audio. Check your connection or save it offline.');
+          }
         }
       }
     } else if (isTemplatePreview) {

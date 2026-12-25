@@ -144,6 +144,7 @@ async function startServer(): Promise<void> {
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.json({ ok: true, ownerConfigured: Boolean(OWNER_EMAIL) });
   });
 
@@ -192,6 +193,8 @@ async function startServer(): Promise<void> {
     res.setHeader('Content-Type', contentType);
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
 
     const rangeHeader = req.headers.range;
     if (rangeHeader) {
@@ -234,6 +237,7 @@ async function startServer(): Promise<void> {
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Access-Control-Allow-Origin', '*');
     fs.createReadStream(filePath).pipe(res);
   });
 

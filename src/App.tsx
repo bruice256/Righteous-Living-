@@ -412,8 +412,24 @@ function SelahApp() {
       await signInWithPopup(auth, googleProvider);
       showToast('Signed in successfully.');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
-      setAuthError(msg);
+      const code = (err as { code?: string })?.code || '';
+      const isWebView =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' && /Android/i.test(navigator.userAgent));
+      if (
+        isWebView ||
+        code === 'auth/network-request-failed' ||
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/unauthorized-domain'
+      ) {
+        setAuthError(
+          'Google Sign-In popups are blocked inside the standalone Android APK. Everything offline (sessions, Daily Examen, journal, quotes, bookmarks) works right here without signing in. Use Chrome on your phone to sign in and upload content in Owner Studio.',
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
+        setAuthError(msg);
+      }
     }
   };
 

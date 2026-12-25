@@ -931,6 +931,37 @@ export function OwnerStudioView({
                   </div>
                 )}
 
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                    Or Paste Direct Media URL (HTTPS — works everywhere in APK)
+                  </label>
+                  <input
+                    type="url"
+                    value={draft.mediaUrl?.startsWith('http') ? draft.mediaUrl : ''}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      setDraft((prev) => {
+                        let inferred = prev.mediaType;
+                        if (/\.(mp4|webm|mov)(\?|$)/i.test(val)) inferred = 'video';
+                        else if (/\.(pdf|epub|txt)(\?|$)/i.test(val)) inferred = 'document';
+                        else if (/\.(mp3|m4a|wav|ogg|aac|flac)(\?|$)/i.test(val)) inferred = 'audio';
+                        return {
+                          ...prev,
+                          mediaUrl: val,
+                          downloadUrl: val,
+                          mediaType: val ? inferred : prev.mediaType,
+                          fileName: val ? val.split('/').pop()?.split('?')[0] || 'media' : '',
+                        };
+                      });
+                    }}
+                    placeholder="https://example.com/audio.mp3 or video.mp4 or guide.pdf"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Direct HTTPS links (e.g., Archive.org, Firebase Storage, Cloudflare R2) stream instantly inside the standalone Android APK without configuring a backend URL.
+                  </p>
+                </div>
+
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Cover Artwork</span>

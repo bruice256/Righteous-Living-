@@ -254,97 +254,345 @@ input[type="range"].md-slider::-moz-range-thumb {
 
 /* ============================================================
    Sacred Ambient Christian Animations (pure GPU transform/opacity)
-   Calm, reverent, ultra-subtle — zero distraction, zero layout shift.
+   Visible, calming, joyful, and reverent — zero layout shift,
+   zero touch interference, respects reduced motion & Settings toggle.
    ============================================================ */
 @keyframes sacred-ray-sway-a {
   0%, 100% {
-    opacity: 0.34;
+    opacity: 0.55;
     transform: translate3d(-4%, -2%, 0) rotate(-18deg) scaleX(1);
   }
   50% {
-    opacity: 0.52;
-    transform: translate3d(3%, 0%, 0) rotate(-15deg) scaleX(1.08);
+    opacity: 0.82;
+    transform: translate3d(4%, 0%, 0) rotate(-14deg) scaleX(1.1);
   }
 }
 
 @keyframes sacred-ray-sway-b {
   0%, 100% {
-    opacity: 0.24;
+    opacity: 0.45;
     transform: translate3d(4%, -4%, 0) rotate(16deg) scaleX(1);
   }
   50% {
-    opacity: 0.42;
-    transform: translate3d(-3%, 1%, 0) rotate(12deg) scaleX(1.1);
+    opacity: 0.72;
+    transform: translate3d(-4%, 1%, 0) rotate(11deg) scaleX(1.12);
+  }
+}
+
+@keyframes sacred-ray-sway-c {
+  0%, 100% {
+    opacity: 0.36;
+    transform: translate3d(0, -3%, 0) rotate(-2deg) scaleX(0.95);
+  }
+  50% {
+    opacity: 0.62;
+    transform: translate3d(0, 1%, 0) rotate(3deg) scaleX(1.08);
   }
 }
 
 @keyframes sacred-halo-breathe {
   0%, 100% {
-    opacity: 0.22;
-    transform: scale(0.92);
+    opacity: 0.45;
+    transform: scale(0.9);
   }
   50% {
-    opacity: 0.44;
-    transform: scale(1.08);
+    opacity: 0.82;
+    transform: scale(1.12);
   }
 }
 
 @keyframes sacred-cross-breathe {
   0%, 100% {
-    opacity: 0.065;
-    transform: scale(0.985);
+    opacity: 0.36;
+    transform: scale(0.97);
+    filter: drop-shadow(0 0 8px color-mix(in srgb, #fbbf24 45%, transparent));
   }
   50% {
-    opacity: 0.115;
-    transform: scale(1.015);
+    opacity: 0.62;
+    transform: scale(1.04);
+    filter: drop-shadow(0 0 18px color-mix(in srgb, #fbbf24 65%, transparent));
+  }
+}
+
+@keyframes sacred-bethlehem-shine {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.92) rotate(0deg);
+    filter: drop-shadow(0 0 10px rgba(251, 191, 36, 0.55));
+  }
+  50% {
+    opacity: 0.88;
+    transform: scale(1.08) rotate(8deg);
+    filter: drop-shadow(0 0 22px rgba(251, 191, 36, 0.85));
+  }
+}
+
+@keyframes sacred-star-twinkle {
+  0%, 100% {
+    opacity: 0.18;
+    transform: scale(0.45) rotate(0deg);
+  }
+  45% {
+    opacity: 0.92;
+    transform: scale(1.18) rotate(18deg);
+    filter: drop-shadow(0 0 7px rgba(251, 191, 36, 0.75));
+  }
+  70% {
+    opacity: 0.5;
+    transform: scale(0.8) rotate(28deg);
+  }
+}
+
+@keyframes sacred-star-drift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  33% {
+    transform: translate3d(16px, -18px, 0);
+  }
+  66% {
+    transform: translate3d(-12px, -32px, 0);
   }
 }
 
 @keyframes sacred-dove-glide {
   0% {
     opacity: 0;
-    transform: translate3d(-12vw, 18px, 0) scale(0.9);
+    transform: translate3d(-16vw, 24px, 0) scale(0.88);
   }
-  12% {
-    opacity: 0.075;
+  8% {
+    opacity: 0.58;
   }
-  48% {
-    opacity: 0.085;
-    transform: translate3d(46vw, -16px, 0) scale(1);
+  32% {
+    transform: translate3d(28vw, -18px, 0) scale(1);
   }
-  84% {
-    opacity: 0.065;
+  56% {
+    opacity: 0.65;
+    transform: translate3d(58vw, 10px, 0) scale(1.04);
+  }
+  88% {
+    opacity: 0.52;
   }
   100% {
     opacity: 0;
-    transform: translate3d(110vw, -4px, 0) scale(0.94);
+    transform: translate3d(114vw, -16px, 0) scale(0.92);
+  }
+}
+
+@keyframes sacred-bird-flap {
+  0%, 100% {
+    transform: scaleY(1) translateY(0);
+  }
+  50% {
+    transform: scaleY(0.76) translateY(-4px);
+  }
+}
+
+@keyframes sacred-songbird-glide {
+  0% {
+    opacity: 0;
+    transform: translate3d(112vw, 10px, 0) scaleX(-1);
+  }
+  10% {
+    opacity: 0.48;
+  }
+  50% {
+    transform: translate3d(46vw, -20px, 0) scaleX(-1);
+  }
+  90% {
+    opacity: 0.44;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-14vw, 6px, 0) scaleX(-1);
+  }
+}
+
+@keyframes sacred-butterfly-path {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 40px, 0) rotate(-6deg);
+  }
+  12% {
+    opacity: 0.65;
+  }
+  32% {
+    transform: translate3d(28px, -48px, 0) rotate(8deg);
+  }
+  55% {
+    opacity: 0.72;
+    transform: translate3d(-18px, -110px, 0) rotate(-5deg);
+  }
+  78% {
+    transform: translate3d(22px, -172px, 0) rotate(6deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-10px, -230px, 0) rotate(-4deg);
+  }
+}
+
+@keyframes sacred-butterfly-flap {
+  0%, 100% {
+    transform: scaleX(1) scaleY(1);
+  }
+  50% {
+    transform: scaleX(0.48) scaleY(1.06);
+  }
+}
+
+@keyframes sacred-fish-swim-r {
+  0% {
+    opacity: 0;
+    transform: translate3d(-18vw, 0, 0) scaleX(-1);
+  }
+  10% {
+    opacity: 0.46;
+  }
+  30% {
+    transform: translate3d(22vw, -10px, 0) scaleX(-1);
+  }
+  55% {
+    opacity: 0.52;
+    transform: translate3d(56vw, 8px, 0) scaleX(-1);
+  }
+  88% {
+    opacity: 0.42;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(112vw, -6px, 0) scaleX(-1);
+  }
+}
+
+@keyframes sacred-fish-swim-l {
+  0% {
+    opacity: 0;
+    transform: translate3d(112vw, 0, 0);
+  }
+  10% {
+    opacity: 0.42;
+  }
+  45% {
+    transform: translate3d(52vw, -12px, 0);
+  }
+  78% {
+    transform: translate3d(18vw, 8px, 0);
+  }
+  90% {
+    opacity: 0.36;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-18vw, -4px, 0);
+  }
+}
+
+@keyframes sacred-lamb-walk {
+  0% {
+    opacity: 0;
+    transform: translate3d(-14vw, 0, 0);
+  }
+  8% {
+    opacity: 0.62;
+  }
+  20% {
+    transform: translate3d(12vw, -5px, 0);
+  }
+  32% {
+    transform: translate3d(28vw, 0, 0);
+  }
+  44% {
+    transform: translate3d(44vw, -5px, 0);
+  }
+  56% {
+    transform: translate3d(60vw, 0, 0);
+  }
+  72% {
+    transform: translate3d(78vw, -5px, 0);
+  }
+  88% {
+    opacity: 0.58;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(110vw, 0, 0);
+  }
+}
+
+@keyframes sacred-float-gentle {
+  0%, 100% {
+    opacity: 0.4;
+    transform: translate3d(0, 0, 0) rotate(-3deg);
+  }
+  50% {
+    opacity: 0.68;
+    transform: translate3d(0, -14px, 0) rotate(3deg);
+  }
+}
+
+@keyframes sacred-leaf-fall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) rotate(0deg);
+  }
+  12% {
+    opacity: 0.56;
+  }
+  45% {
+    transform: translate3d(38px, 46vh, 0) rotate(120deg);
+  }
+  80% {
+    opacity: 0.45;
+    transform: translate3d(-24px, 84vh, 0) rotate(240deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(18px, 112vh, 0) rotate(330deg);
+  }
+}
+
+@keyframes sacred-mini-cross-rise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.75);
+  }
+  18% {
+    opacity: 0.52;
+  }
+  78% {
+    opacity: 0.4;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(18px, -110vh, 0) scale(1.08);
   }
 }
 
 @keyframes sacred-mote-rise {
   0% {
-    transform: translate3d(0, 0, 0) scale(0.7);
+    transform: translate3d(0, 0, 0) scale(0.65);
     opacity: 0;
   }
-  14% {
-    opacity: 0.34;
+  12% {
+    opacity: 0.72;
   }
-  82% {
-    opacity: 0.24;
+  78% {
+    opacity: 0.52;
   }
   100% {
-    transform: translate3d(var(--mote-drift, 14px), -108vh, 0) scale(1.15);
+    transform: translate3d(var(--mote-drift, 14px), -108vh, 0) scale(1.25);
     opacity: 0;
   }
 }
 
 @keyframes sacred-line-glow {
   0%, 100% {
-    opacity: 0.22;
-    transform: scaleX(0.65);
+    opacity: 0.35;
+    transform: scaleX(0.7);
   }
   50% {
-    opacity: 0.6;
+    opacity: 0.85;
     transform: scaleX(1);
   }
 }
@@ -352,17 +600,17 @@ input[type="range"].md-slider::-moz-range-thumb {
 .sacred-ray {
   position: fixed;
   top: -18%;
-  width: 44vw;
-  min-width: 240px;
-  max-width: 560px;
-  height: 92vh;
+  width: 48vw;
+  min-width: 260px;
+  max-width: 620px;
+  height: 96vh;
   background: linear-gradient(
     180deg,
-    color-mix(in srgb, var(--accent) 13%, #fff6df 12%) 0%,
-    color-mix(in srgb, var(--accent) 5%, transparent) 46%,
+    color-mix(in srgb, var(--accent) 20%, #fde68a 24%) 0%,
+    color-mix(in srgb, var(--accent) 10%, #fef3c7 8%) 48%,
     transparent 100%
   );
-  filter: blur(36px);
+  filter: blur(34px);
   border-radius: 9999px;
   will-change: transform, opacity;
 }
@@ -370,52 +618,155 @@ input[type="range"].md-slider::-moz-range-thumb {
 .dark .sacred-ray {
   background: linear-gradient(
     180deg,
-    color-mix(in srgb, var(--accent) 18%, #fde8b8 8%) 0%,
-    color-mix(in srgb, var(--accent) 6%, transparent) 46%,
+    color-mix(in srgb, var(--accent) 26%, #fbbf24 18%) 0%,
+    color-mix(in srgb, var(--accent) 11%, transparent) 48%,
     transparent 100%
   );
 }
 
 .sacred-ray-a {
-  left: 6%;
-  animation: sacred-ray-sway-a 24s ease-in-out infinite;
+  left: 2%;
+  animation: sacred-ray-sway-a 20s ease-in-out infinite;
 }
 
 .sacred-ray-b {
-  right: 8%;
-  animation: sacred-ray-sway-b 30s ease-in-out infinite;
+  right: 4%;
+  animation: sacred-ray-sway-b 26s ease-in-out infinite;
+}
+
+.sacred-ray-c {
+  left: 34%;
+  animation: sacred-ray-sway-c 22s ease-in-out infinite;
 }
 
 .sacred-halo {
   background: radial-gradient(
     circle,
-    color-mix(in srgb, var(--accent) 18%, #fde6a8 16%) 0%,
+    color-mix(in srgb, #fbbf24 38%, var(--accent) 28%) 0%,
     transparent 68%
   );
-  filter: blur(18px);
-  animation: sacred-halo-breathe 10s ease-in-out infinite;
+  filter: blur(20px);
+  animation: sacred-halo-breathe 8s ease-in-out infinite;
   will-change: transform, opacity;
 }
 
 .sacred-cross {
-  animation: sacred-cross-breathe 10s ease-in-out infinite;
+  animation: sacred-cross-breathe 8s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.sacred-bethlehem {
+  animation: sacred-bethlehem-shine 6.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.sacred-star-drift {
+  animation-name: sacred-star-drift;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+.sacred-star-twinkle {
+  animation-name: sacred-star-twinkle;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
   will-change: transform, opacity;
 }
 
 .sacred-dove {
-  animation: sacred-dove-glide 46s linear infinite;
-  animation-delay: -6s;
+  animation-name: sacred-dove-glide;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
   will-change: transform, opacity;
 }
+.sacred-dove-1 { animation-duration: 30s; animation-delay: -5s; }
+.sacred-dove-2 { animation-duration: 38s; animation-delay: -19s; }
+.sacred-dove-3 { animation-duration: 34s; animation-delay: -27s; }
+
+.sacred-bird-flap {
+  animation: sacred-bird-flap 1.4s ease-in-out infinite;
+  transform-origin: center;
+}
+.sacred-bird-flap-slow {
+  animation: sacred-bird-flap 1.9s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.sacred-songbird {
+  animation-name: sacred-songbird-glide;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+.sacred-songbird-1 { animation-duration: 28s; animation-delay: -4s; }
+.sacred-songbird-2 { animation-duration: 36s; animation-delay: -17s; }
+
+.sacred-butterfly-path {
+  animation-name: sacred-butterfly-path;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+.sacred-butterfly-flap {
+  animation: sacred-butterfly-flap 0.55s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.sacred-fish {
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+.sacred-fish-1 { animation-name: sacred-fish-swim-r; animation-duration: 32s; animation-delay: -8s; }
+.sacred-fish-2 { animation-name: sacred-fish-swim-l; animation-duration: 40s; animation-delay: -22s; }
+
+.sacred-lamb {
+  animation: sacred-lamb-walk 44s linear infinite;
+  animation-delay: -10s;
+  will-change: transform, opacity;
+}
+
+.sacred-symbol {
+  animation-name: sacred-float-gentle;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+.sacred-float-a { animation-duration: 7.5s; animation-delay: -1s; }
+.sacred-float-b { animation-duration: 8.5s; animation-delay: -3.5s; }
+.sacred-float-c { animation-duration: 6.8s; animation-delay: -2s; }
+
+.sacred-leaf {
+  animation-name: sacred-leaf-fall;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+.sacred-leaf-1 { animation-duration: 21s; animation-delay: -3s; }
+.sacred-leaf-2 { animation-duration: 25s; animation-delay: -12s; }
+.sacred-leaf-3 { animation-duration: 23s; animation-delay: -18s; }
+
+.sacred-mini-cross {
+  animation-name: sacred-mini-cross-rise;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+  filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.45));
+}
+.sacred-mini-cross-1 { animation-duration: 24s; animation-delay: -4s; }
+.sacred-mini-cross-2 { animation-duration: 28s; animation-delay: -15s; }
+.sacred-mini-cross-3 { animation-duration: 26s; animation-delay: -9s; }
 
 .sacred-mote {
   background: radial-gradient(
     circle,
-    color-mix(in srgb, #fff4cf 70%, var(--accent) 30%) 0%,
-    color-mix(in srgb, var(--accent) 35%, transparent) 60%,
+    #fffbeb 0%,
+    color-mix(in srgb, #fbbf24 72%, var(--accent) 28%) 48%,
     transparent 100%
   );
-  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 26%, transparent);
+  box-shadow: 0 0 12px color-mix(in srgb, #fbbf24 55%, var(--accent) 30%);
   animation-name: sacred-mote-rise;
   animation-timing-function: ease-in-out;
   animation-iteration-count: infinite;
@@ -424,11 +775,11 @@ input[type="range"].md-slider::-moz-range-thumb {
 
 .sacred-bottom-glow {
   background: radial-gradient(
-    70% 100% at 50% 100%,
-    color-mix(in srgb, var(--accent) 9%, #f8e9c0 6%),
+    75% 100% at 50% 100%,
+    color-mix(in srgb, #fbbf24 14%, var(--accent) 12%),
     transparent 76%
   );
-  opacity: 0.7;
+  opacity: 0.85;
 }
 
 .sacred-header-glow {
@@ -439,13 +790,11 @@ input[type="range"].md-slider::-moz-range-thumb {
     transparent 100%
   );
   transform-origin: center;
-  animation: sacred-line-glow 9s ease-in-out infinite;
+  animation: sacred-line-glow 7s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sacred-ambient {
-    display: none;
-  }
+  .sacred-ambient,
   .sacred-header-glow {
     display: none;
   }
@@ -455,4 +804,5 @@ input[type="range"].md-slider::-moz-range-thumb {
 .reduce-motion .sacred-header-glow {
   display: none;
 }
+
 

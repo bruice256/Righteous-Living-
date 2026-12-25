@@ -31,48 +31,48 @@ interface ButterflyConfig {
 }
 
 const SPARKLE_STARS: SparkleStar[] = [
-  { left: '6%', top: '12%', size: 12, duration: '3.2s', driftDuration: '18s', delay: '-0.4s', color: 'gold' },
-  { left: '16%', top: '28%', size: 9, duration: '2.7s', driftDuration: '22s', delay: '-2.1s', color: 'pearl' },
-  { left: '26%', top: '9%', size: 14, duration: '3.8s', driftDuration: '25s', delay: '-1.3s', color: 'gold' },
-  { left: '38%', top: '20%', size: 10, duration: '3.1s', driftDuration: '20s', delay: '-3.5s', color: 'accent' },
-  { left: '49%', top: '14%', size: 8, duration: '2.5s', driftDuration: '24s', delay: '-0.9s', color: 'pearl' },
-  { left: '61%', top: '24%', size: 13, duration: '3.5s', driftDuration: '19s', delay: '-2.8s', color: 'gold' },
-  { left: '72%', top: '11%', size: 10, duration: '2.9s', driftDuration: '23s', delay: '-1.7s', color: 'accent' },
-  { left: '84%', top: '18%', size: 15, duration: '3.6s', driftDuration: '26s', delay: '-4.2s', color: 'gold' },
-  { left: '93%', top: '31%', size: 9, duration: '2.8s', driftDuration: '21s', delay: '-0.6s', color: 'pearl' },
-  { left: '11%', top: '48%', size: 11, duration: '3.3s', driftDuration: '23s', delay: '-3.1s', color: 'gold' },
-  { left: '88%', top: '46%', size: 11, duration: '3.0s', driftDuration: '20s', delay: '-1.9s', color: 'accent' },
-  { left: '5%', top: '66%', size: 13, duration: '3.7s', driftDuration: '24s', delay: '-2.4s', color: 'gold' },
-  { left: '22%', top: '74%', size: 9, duration: '2.6s', driftDuration: '19s', delay: '-4.0s', color: 'pearl' },
-  { left: '41%', top: '82%', size: 12, duration: '3.4s', driftDuration: '22s', delay: '-1.2s', color: 'gold' },
-  { left: '64%', top: '76%', size: 10, duration: '2.9s', driftDuration: '25s', delay: '-3.8s', color: 'accent' },
-  { left: '78%', top: '63%', size: 13, duration: '3.5s', driftDuration: '21s', delay: '-0.7s', color: 'gold' },
-  { left: '91%', top: '72%', size: 10, duration: '3.1s', driftDuration: '23s', delay: '-2.6s', color: 'pearl' },
-  { left: '54%', top: '52%', size: 9, duration: '2.8s', driftDuration: '27s', delay: '-3.3s', color: 'gold' },
+  { left: '6%', top: '12%', size: 12, duration: '5.6s', driftDuration: '38s', delay: '-0.4s', color: 'gold' },
+  { left: '16%', top: '28%', size: 9, duration: '4.9s', driftDuration: '46s', delay: '-2.1s', color: 'pearl' },
+  { left: '26%', top: '9%', size: 14, duration: '6.4s', driftDuration: '50s', delay: '-1.3s', color: 'gold' },
+  { left: '38%', top: '20%', size: 10, duration: '5.4s', driftDuration: '42s', delay: '-3.5s', color: 'accent' },
+  { left: '49%', top: '14%', size: 8, duration: '4.6s', driftDuration: '48s', delay: '-0.9s', color: 'pearl' },
+  { left: '61%', top: '24%', size: 13, duration: '6.1s', driftDuration: '40s', delay: '-2.8s', color: 'gold' },
+  { left: '72%', top: '11%', size: 10, duration: '5.2s', driftDuration: '46s', delay: '-1.7s', color: 'accent' },
+  { left: '84%', top: '18%', size: 15, duration: '6.2s', driftDuration: '52s', delay: '-4.2s', color: 'gold' },
+  { left: '93%', top: '31%', size: 9, duration: '5.0s', driftDuration: '44s', delay: '-0.6s', color: 'pearl' },
+  { left: '11%', top: '48%', size: 11, duration: '5.8s', driftDuration: '48s', delay: '-3.1s', color: 'gold' },
+  { left: '88%', top: '46%', size: 11, duration: '5.4s', driftDuration: '42s', delay: '-1.9s', color: 'accent' },
+  { left: '5%', top: '66%', size: 13, duration: '6.3s', driftDuration: '50s', delay: '-2.4s', color: 'gold' },
+  { left: '22%', top: '74%', size: 9, duration: '4.8s', driftDuration: '40s', delay: '-4.0s', color: 'pearl' },
+  { left: '41%', top: '82%', size: 12, duration: '5.9s', driftDuration: '45s', delay: '-1.2s', color: 'gold' },
+  { left: '64%', top: '76%', size: 10, duration: '5.2s', driftDuration: '50s', delay: '-3.8s', color: 'accent' },
+  { left: '78%', top: '63%', size: 13, duration: '6.0s', driftDuration: '44s', delay: '-0.7s', color: 'gold' },
+  { left: '91%', top: '72%', size: 10, duration: '5.5s', driftDuration: '48s', delay: '-2.6s', color: 'pearl' },
+  { left: '54%', top: '52%', size: 9, duration: '5.0s', driftDuration: '54s', delay: '-3.3s', color: 'gold' },
 ];
 
 const LIGHT_MOTES: LightMote[] = [
-  { left: '4%', size: 6, duration: '18s', delay: '-2s', driftX: '20px' },
-  { left: '12%', size: 4, duration: '22s', delay: '-10s', driftX: '-16px' },
-  { left: '21%', size: 7, duration: '20s', delay: '-6s', driftX: '24px' },
-  { left: '31%', size: 5, duration: '25s', delay: '-15s', driftX: '-18px' },
-  { left: '40%', size: 4, duration: '19s', delay: '-4s', driftX: '14px' },
-  { left: '49%', size: 6, duration: '24s', delay: '-12s', driftX: '-22px' },
-  { left: '58%', size: 5, duration: '21s', delay: '-8s', driftX: '18px' },
-  { left: '67%', size: 7, duration: '26s', delay: '-18s', driftX: '-20px' },
-  { left: '76%', size: 4, duration: '20s', delay: '-5s', driftX: '16px' },
-  { left: '84%', size: 6, duration: '23s', delay: '-13s', driftX: '-14px' },
-  { left: '92%', size: 5, duration: '19s', delay: '-9s', driftX: '14px' },
-  { left: '26%', size: 4, duration: '27s', delay: '-21s', driftX: '12px' },
-  { left: '71%', size: 5, duration: '24s', delay: '-16s', driftX: '-12px' },
-  { left: '15%', size: 5, duration: '22s', delay: '-19s', driftX: '18px' },
+  { left: '4%', size: 6, duration: '38s', delay: '-2s', driftX: '18px' },
+  { left: '12%', size: 4, duration: '44s', delay: '-10s', driftX: '-14px' },
+  { left: '21%', size: 7, duration: '42s', delay: '-6s', driftX: '20px' },
+  { left: '31%', size: 5, duration: '50s', delay: '-15s', driftX: '-16px' },
+  { left: '40%', size: 4, duration: '40s', delay: '-4s', driftX: '12px' },
+  { left: '49%', size: 6, duration: '48s', delay: '-12s', driftX: '-18px' },
+  { left: '58%', size: 5, duration: '44s', delay: '-8s', driftX: '16px' },
+  { left: '67%', size: 7, duration: '52s', delay: '-18s', driftX: '-16px' },
+  { left: '76%', size: 4, duration: '42s', delay: '-5s', driftX: '14px' },
+  { left: '84%', size: 6, duration: '46s', delay: '-13s', driftX: '-12px' },
+  { left: '92%', size: 5, duration: '40s', delay: '-9s', driftX: '12px' },
+  { left: '26%', size: 4, duration: '54s', delay: '-21s', driftX: '10px' },
+  { left: '71%', size: 5, duration: '48s', delay: '-16s', driftX: '-10px' },
+  { left: '15%', size: 5, duration: '46s', delay: '-19s', driftX: '14px' },
 ];
 
 const BUTTERFLIES: ButterflyConfig[] = [
-  { bottom: '18%', left: '8%', size: 28, duration: '22s', delay: '-2s', color: '#f59e0b' },
-  { bottom: '36%', left: '82%', size: 24, duration: '26s', delay: '-11s', color: '#38bdf8', flip: true },
-  { bottom: '58%', left: '6%', size: 22, duration: '24s', delay: '-7s', color: '#f472b6' },
-  { bottom: '24%', left: '66%', size: 26, duration: '28s', delay: '-16s', color: '#a78bfa', flip: true },
+  { bottom: '18%', left: '4%', size: 28, duration: '46s', delay: '-2s', color: '#f59e0b' },
+  { bottom: '36%', left: '88%', size: 24, duration: '54s', delay: '-11s', color: '#38bdf8', flip: true },
+  { bottom: '58%', left: '3%', size: 22, duration: '50s', delay: '-7s', color: '#f472b6' },
+  { bottom: '24%', left: '76%', size: 26, duration: '58s', delay: '-16s', color: '#a78bfa', flip: true },
 ];
 
 function FourPointStar({ size, color }: { size: number; color: 'gold' | 'accent' | 'pearl' }) {
@@ -93,19 +93,9 @@ function FourPointStar({ size, color }: { size: number; color: 'gold' | 'accent'
 }
 
 /**
- * Prominent, joyful, peaceful Christian & Creation animation layer:
- * - Radiant morning sanctuary light beams & glowing golden horizon
- * - Shining Star of Bethlehem & prominent glowing Cross with breathing halo
- * - Sparkling moving small stars twinkling across the sky
- * - Beautiful Christian & Creation creatures: flock of white doves (with olive leaf),
- *   fluttering butterflies (new creation), gentle soaring songbirds, swimming Ichthys fish,
- *   and a peaceful little lamb silhouette
- * - Floating Bible & Christian life motifs: Open Bible with light rays, glowing mini crosses,
- *   Crown of Glory, Heart of Love, drifting olive branches/leaves, and golden light motes
- *
- * Pure GPU-accelerated CSS + lightweight inline SVG (zero extra downloads, $0 forever).
- * Strictly pointer-events-none so taps, scrolls, buttons, and Bible reading work smoothly.
- * Respects Settings → Animations toggle and OS reduced-motion preferences.
+ * Peaceful, joyful Christian & Creation animation layer — strictly in the BACKGROUND (-z-10)
+ * so NO animals, birds, butterflies, fish, stars, or symbols EVER mix with or cover text/words!
+ * Slow, soothing movement speed. Respects Settings → Animations and OS reduced motion.
  */
 export function SacredAmbientLayer({ enabled }: SacredAmbientLayerProps) {
   if (!enabled) return null;
@@ -113,88 +103,86 @@ export function SacredAmbientLayer({ enabled }: SacredAmbientLayerProps) {
   return (
     <div
       aria-hidden="true"
-      className="sacred-ambient pointer-events-none select-none"
+      className="sacred-ambient pointer-events-none select-none fixed inset-0 -z-10 overflow-hidden"
     >
-      {/* BACKDROP LAYER (-z-10): Sanctuary light rays, glowing horizon, radiant cross & Bethlehem star */}
-      <div className="fixed inset-0 -z-10 overflow-hidden">
-        <div className="sacred-ray sacred-ray-a" />
-        <div className="sacred-ray sacred-ray-b" />
-        <div className="sacred-ray sacred-ray-c" />
+      {/* BACKDROP ONLY (-z-10): Every ray, star, creature & Bible motif stays strictly BEHIND cards & text */}
+      <div className="sacred-ray sacred-ray-a" />
+      <div className="sacred-ray sacred-ray-b" />
+      <div className="sacred-ray sacred-ray-c" />
 
-        {/* Radiant Cross with Golden Breathing Halo (Upper Right) */}
-        <div className="fixed top-16 right-[3%] sm:right-[6%] w-48 h-48 sm:w-64 sm:h-64 flex items-center justify-center">
-          <div className="sacred-halo absolute inset-0 rounded-full" />
-          <svg
-            viewBox="0 0 120 120"
-            className="sacred-cross relative w-28 h-28 sm:w-36 sm:h-36"
-            fill="none"
-          >
-            <path
-              d="M60 12V108M28 42H92"
-              stroke="url(#sacredCrossGrad)"
-              strokeWidth="4.2"
-              strokeLinecap="round"
-            />
-            <circle
-              cx="60"
-              cy="42"
-              r="24"
-              stroke="url(#sacredCrossGrad)"
-              strokeWidth="1.4"
-              strokeOpacity="0.65"
-            />
-            <circle
-              cx="60"
-              cy="42"
-              r="34"
-              stroke="url(#sacredCrossGrad)"
-              strokeWidth="0.9"
-              strokeDasharray="4 6"
-              strokeOpacity="0.45"
-            />
-            <defs>
-              <linearGradient id="sacredCrossGrad" x1="28" y1="12" x2="92" y2="108" gradientUnits="userSpaceOnUse">
-                <stop stopColor="#f5b942" />
-                <stop offset="0.55" stopColor="var(--accent)" />
-                <stop offset="1" stopColor="#f59e0b" />
-              </linearGradient>
-            </defs>
-          </svg>
-        </div>
-
-        {/* Shining Star of Bethlehem (Upper Left) */}
-        <div className="fixed top-20 left-[4%] sm:left-[7%] w-24 h-24 sm:w-32 sm:h-32 flex items-center justify-center">
-          <div className="sacred-halo absolute inset-2 rounded-full" />
-          <svg
-            viewBox="0 0 100 100"
-            className="sacred-bethlehem relative w-16 h-16 sm:w-22 sm:h-22"
-            fill="none"
-          >
-            <path
-              d="M50 4C52.5 34 62 43.5 92 48C62 52.5 52.5 62 50 96C47.5 62 38 52.5 8 48C38 43.5 47.5 34 50 4Z"
-              fill="url(#starBethGrad)"
-            />
-            <path
-              d="M50 20C51.5 38 58 44.5 76 48C58 51.5 51.5 58 50 76C48.5 58 42 51.5 24 48C42 44.5 48.5 38 50 20Z"
-              fill="#fffbeb"
-              fillOpacity="0.85"
-            />
-            <defs>
-              <radialGradient id="starBethGrad" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="#fffbeb" />
-                <stop offset="45%" stopColor="#fbbf24" />
-                <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.45" />
-              </radialGradient>
-            </defs>
-          </svg>
-        </div>
-
-        {/* Quiet golden horizon glow at bottom */}
-        <div className="sacred-bottom-glow fixed inset-x-0 bottom-0 h-52" />
+      {/* Radiant Cross with Golden Breathing Halo (Upper Right) */}
+      <div className="fixed top-16 right-[3%] sm:right-[6%] w-48 h-48 sm:w-64 sm:h-64 flex items-center justify-center">
+        <div className="sacred-halo absolute inset-0 rounded-full" />
+        <svg
+          viewBox="0 0 120 120"
+          className="sacred-cross relative w-28 h-28 sm:w-36 sm:h-36"
+          fill="none"
+        >
+          <path
+            d="M60 12V108M28 42H92"
+            stroke="url(#sacredCrossGrad)"
+            strokeWidth="4.2"
+            strokeLinecap="round"
+          />
+          <circle
+            cx="60"
+            cy="42"
+            r="24"
+            stroke="url(#sacredCrossGrad)"
+            strokeWidth="1.4"
+            strokeOpacity="0.65"
+          />
+          <circle
+            cx="60"
+            cy="42"
+            r="34"
+            stroke="url(#sacredCrossGrad)"
+            strokeWidth="0.9"
+            strokeDasharray="4 6"
+            strokeOpacity="0.45"
+          />
+          <defs>
+            <linearGradient id="sacredCrossGrad" x1="28" y1="12" x2="92" y2="108" gradientUnits="userSpaceOnUse">
+              <stop stopColor="#f5b942" />
+              <stop offset="0.55" stopColor="var(--accent)" />
+              <stop offset="1" stopColor="#f59e0b" />
+            </linearGradient>
+          </defs>
+        </svg>
       </div>
 
-      {/* FLOATING FOREGROUND ATMOSPHERE (z-20, strictly pointer-events-none, above card edges & below headers/nav z-30) */}
-      <div className="fixed inset-0 z-20 overflow-hidden">
+      {/* Shining Star of Bethlehem (Upper Left) */}
+      <div className="fixed top-20 left-[4%] sm:left-[7%] w-24 h-24 sm:w-32 sm:h-32 flex items-center justify-center">
+        <div className="sacred-halo absolute inset-2 rounded-full" />
+        <svg
+          viewBox="0 0 100 100"
+          className="sacred-bethlehem relative w-16 h-16 sm:w-22 sm:h-22"
+          fill="none"
+        >
+          <path
+            d="M50 4C52.5 34 62 43.5 92 48C62 52.5 52.5 62 50 96C47.5 62 38 52.5 8 48C38 43.5 47.5 34 50 4Z"
+            fill="url(#starBethGrad)"
+          />
+          <path
+            d="M50 20C51.5 38 58 44.5 76 48C58 51.5 51.5 58 50 76C48.5 58 42 51.5 24 48C42 44.5 48.5 38 50 20Z"
+            fill="#fffbeb"
+            fillOpacity="0.85"
+          />
+          <defs>
+            <radialGradient id="starBethGrad" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#fffbeb" />
+              <stop offset="45%" stopColor="#fbbf24" />
+              <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.45" />
+            </radialGradient>
+          </defs>
+        </svg>
+      </div>
+
+      {/* Quiet golden horizon glow at bottom */}
+      <div className="sacred-bottom-glow fixed inset-x-0 bottom-0 h-52" />
+
+      {/* Background Sky, Margin & Horizon Layer — NEVER touches foreground text */}
+      <div className="absolute inset-0 overflow-hidden">
         {/* 1. Sparkling Moving Small Stars */}
         {SPARKLE_STARS.map((star, idx) => (
           <div

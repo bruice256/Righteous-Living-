@@ -55,6 +55,10 @@ import {
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { ResourcesHubView } from './ResourcesHubView';
 import type { BibleRefTarget } from '../lib/bibleRefParser';
+import {
+  getDefaultChapterTiming,
+  resolveEffectiveDuration,
+} from '../lib/bibleAudioSync';
 
 interface BibleViewProps {
   prefs: UserPreferences;
@@ -75,7 +79,8 @@ interface SearchHit {
 }
 
 const SPEEDS = [0.75, 0.9, 1, 1.25, 1.5, 2];
-const BIBLE_SYNC_STORAGE_KEY = 'righteous_living_bible_sync_v1';
+const BIBLE_SYNC_STORAGE_KEY = 'righteous_living_bible_sync_v2';
+const BIBLE_REAL_DUR_KEY = 'righteous_living_bible_real_dur_v1';
 
 function loadIntroOffsets(): Record<string, number> {
   try {
@@ -154,9 +159,27 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
   const [followVerse, setFollowVerse] = useState(true);
   const autoPlayAfterChapterChangeRef = useRef(false);
 
-  // Per-chapter spoken intro / disclaimer offset calibration
+  // Per-chapter spoken intro / heading offset calibration + learned real VBR durations
   const [introOffsetMap, setIntroOffsetMap] = useState<Record<string, number>>(() => loadIntroOffsets());
+  const [learnedDurationMap, setLearnedDurationMap] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem(BIBLE_REAL_DUR_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const clean: Record<string, number> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 5 && v < 7200) {
+          clean[k] = Number(v.toFixed(2));
+        }
+      }
+      return clean;
+    } catch {
+      return {};
+    }
+  });
   const [showSyncControls, setShowSyncControls] = useState(false);
+  const autoSkippedDisclaimerKeyRef = useRef<string>('');
 
   // Temporary verse spotlight when jumping from a clickable Bible reference link
   const [linkedVerseRange, setLinkedVerseRange] = useState<{
@@ -181,15 +204,24 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
 
   const chapterKey = `${bookId}:${chapter}`;
   const customStreamUrl = audioMap[chapterKey];
+  const isCustomStream = Boolean(customStreamUrl);
   const activeAudioUrl = customStreamUrl || getDefaultChapterAudioUrl(bookId, chapter);
+  const defaultTiming = getDefaultChapterTiming(bookId, chapter, isCustomStream);
+  const disclaimerEnd = defaultTiming.disclaimerEnd;
   const hasSavedIntroOffset = Object.prototype.hasOwnProperty.call(introOffsetMap, chapterKey);
-  const defaultIntroOffset = customStreamUrl ? 3 : chapter === 1 ? 11 : 3.5;
-  const rawIntroOffset = hasSavedIntroOffset ? introOffsetMap[chapterKey] : defaultIntroOffset;
+  const rawIntroOffset = hasSavedIntroOffset ? introOffsetMap[chapterKey] : defaultTiming.verse1Start;
+  const effectiveDuration = resolveEffectiveDuration(
+    chapterKey,
+    duration,
+    currentTime,
+    isCustomStream,
+    learnedDurationMap[chapterKey],
+  );
   const effectiveIntroOffset =
-    duration > 0
+    effectiveDuration > 0
       ? hasSavedIntroOffset
-        ? Math.max(0, Math.min(rawIntroOffset, Math.max(0, duration - 1)))
-        : Math.max(0, Math.min(rawIntroOffset, duration * 0.25))
+        ? Math.max(0, Math.min(rawIntroOffset, Math.max(0, effectiveDuration - 1)))
+        : Math.max(0, Math.min(rawIntroOffset, effectiveDuration * 0.3))
       : rawIntroOffset;
 
   // Fetch owner's cloud-published custom audio overrides once on mount (if online)
@@ -233,6 +265,7 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
   useEffect(() => {
     saveBibleLastPosition(bookId, chapter);
     verseRefs.current = [];
+    autoSkippedDisclaimerKeyRef.current = '';
     setActiveVerseAction(null);
     setCurrentTime(0);
     setDuration(0);
@@ -243,7 +276,22 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
     }
     if (autoPlayAfterChapterChangeRef.current && audioRef.current) {
       autoPlayAfterChapterChangeRef.current = false;
-      void audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {
+      const el = audioRef.current;
+      const skipTo = getDefaultChapterTiming(bookId, chapter, Boolean(audioMap[`${bookId}:${chapter}`])).disclaimerEnd;
+      if (skipTo > 0) {
+        autoSkippedDisclaimerKeyRef.current = `${bookId}:${chapter}`;
+      }
+      void el.play().then(() => {
+        if (skipTo > 0 && el.currentTime < skipTo - 0.3) {
+          try {
+            el.currentTime = skipTo;
+            setCurrentTime(skipTo);
+          } catch {
+            // Seek will apply once metadata finishes loading in onLoadedMetadata
+          }
+        }
+        setIsPlaying(true);
+      }).catch(() => {
         setIsPlaying(false);
         setAudioError('Could not start next chapter audio automatically.');
       });
@@ -286,25 +334,28 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
     };
   }, [isPlaying]);
 
-  // Character-weighted verse pacing estimate with dedicated spoken intro/heading phase (-2)
+  // Character-weighted verse pacing using exact real audio duration (fixes eBible.org VBR 20% drift!)
+  // and dedicated spoken chapter heading phase (-2) starting cleanly after disclaimer auto-skip
   const { activeVerseIdx, activeVersePct } = useMemo(() => {
     if (chapterVerses.length === 0 || (!isPlaying && currentTime <= 0.15)) {
       return { activeVerseIdx: -1, activeVersePct: 0 };
     }
-    // Spoken intro / public-domain disclaimer / chapter heading phase
+    // Spoken chapter heading phase ("Genesis, chapter one") right before Verse 1
     if (effectiveIntroOffset > 0 && currentTime < effectiveIntroOffset) {
+      const headingStart = disclaimerEnd > 0 && currentTime >= disclaimerEnd - 0.2 ? disclaimerEnd : 0;
+      const headingSpan = Math.max(0.5, effectiveIntroOffset - headingStart);
       return {
         activeVerseIdx: -2,
-        activeVersePct: Math.max(0, Math.min(100, (currentTime / Math.max(0.5, effectiveIntroOffset)) * 100)),
+        activeVersePct: Math.max(0, Math.min(100, ((currentTime - headingStart) / headingSpan) * 100)),
       };
     }
-    if (!duration || duration <= 0) {
+    if (!effectiveDuration || effectiveDuration <= 0) {
       return { activeVerseIdx: -1, activeVersePct: 0 };
     }
     const weights = chapterVerses.map((v) => Math.max(12, v.length));
     const totalW = weights.reduce((a, b) => a + b, 0);
-    // Trim ~1.5s trailing silence at chapter end so final verse pacing lands cleanly
-    const effectiveEnd = Math.max(effectiveIntroOffset + 1, duration - 1.5);
+    // Trim ~1.1s trailing studio silence at chapter end
+    const effectiveEnd = Math.max(effectiveIntroOffset + 1, effectiveDuration - 1.1);
     const span = Math.max(1, effectiveEnd - effectiveIntroOffset);
     const effective = Math.max(0, Math.min(1, (currentTime - effectiveIntroOffset) / span));
     const target = effective * totalW;
@@ -319,7 +370,7 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
       acc += weights[i];
     }
     return { activeVerseIdx: chapterVerses.length - 1, activeVersePct: 100 };
-  }, [chapterVerses, currentTime, duration, isPlaying, effectiveIntroOffset]);
+  }, [chapterVerses, currentTime, effectiveDuration, isPlaying, effectiveIntroOffset, disclaimerEnd]);
 
   // Auto-scroll smoothly to followed heading (-2) or active verse
   useEffect(() => {
@@ -406,7 +457,8 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
     const liveTime = audioRef.current ? audioRef.current.currentTime : currentTime;
     const snapped = Number(Math.max(0, Math.min(180, liveTime)).toFixed(1));
     updateChapterIntroOffset(snapped);
-    onToast(`Locked Verse 1 start at ${formatTime(snapped)} for ${bookMeta.name} ${chapter}.`);
+    const shown = Math.max(0, snapped - disclaimerEnd);
+    onToast(`Locked Verse 1 start at ${formatTime(shown)} for ${bookMeta.name} ${chapter}.`);
   };
 
   const handleResetIntroOffset = () => {
@@ -416,7 +468,8 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
       saveIntroOffsets(updated);
       return updated;
     });
-    onToast(`Reset intro timing for ${bookMeta.name} ${chapter} to default (${defaultIntroOffset.toFixed(1)}s).`);
+    const shown = Math.max(0, defaultTiming.verse1Start - disclaimerEnd);
+    onToast(`Reset heading timing for ${bookMeta.name} ${chapter} to ${shown.toFixed(1)}s.`);
   };
 
   const handleTogglePlay = async () => {
@@ -434,7 +487,25 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
     setAudioError('');
     setAudioLoading(true);
     try {
+      // Automatically skip right past the public-domain disclaimer straight to the spoken chapter heading!
+      if (disclaimerEnd > 0 && autoSkippedDisclaimerKeyRef.current !== chapterKey && el.currentTime < disclaimerEnd - 0.5) {
+        autoSkippedDisclaimerKeyRef.current = chapterKey;
+        try {
+          el.currentTime = disclaimerEnd;
+          setCurrentTime(disclaimerEnd);
+        } catch {
+          // Applied again in onLoadedMetadata once stream metadata arrives
+        }
+      }
       await el.play();
+      if (disclaimerEnd > 0 && el.currentTime < disclaimerEnd - 0.5) {
+        try {
+          el.currentTime = disclaimerEnd;
+          setCurrentTime(disclaimerEnd);
+        } catch {
+          // Ignore seek rejection on slow startup
+        }
+      }
       setIsPlaying(true);
     } catch {
       setAudioError('Could not stream this chapter right now. Check your internet connection or update the link in Owner Audio Links.');
@@ -446,13 +517,26 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
   const handleSeek = (sec: number) => {
     const el = audioRef.current;
     if (!el) return;
-    const maxD = duration || el.duration || 0;
+    const maxD = effectiveDuration || el.duration || 0;
     const clamped = Math.max(0, maxD > 0 ? Math.min(maxD, sec) : sec);
     el.currentTime = clamped;
     setCurrentTime(clamped);
   };
 
   const handleAudioEnded = () => {
+    // Remember the exact real playback end duration so future listens are 100% exact
+    const realEnd = audioRef.current?.currentTime || 0;
+    if (realEnd > 10) {
+      setLearnedDurationMap((prev) => {
+        const next = { ...prev, [chapterKey]: Number(realEnd.toFixed(2)) };
+        try {
+          localStorage.setItem(BIBLE_REAL_DUR_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore quota issues
+        }
+        return next;
+      });
+    }
     setIsPlaying(false);
     if (autoNext) {
       const next = getAdjacentChapter(bookId, chapter, 1);
@@ -662,7 +746,12 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
           : 'text-[18px] leading-[1.86]';
 
   const groupMeta = GROUP_COLORS[bookMeta.group];
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const displayStartSec = disclaimerEnd > 0 && currentTime >= disclaimerEnd - 0.5 ? currentTime - disclaimerEnd : currentTime;
+  const displayTotalSec = disclaimerEnd > 0 ? Math.max(1, effectiveDuration - disclaimerEnd) : Math.max(1, effectiveDuration);
+  const progressPct =
+    effectiveDuration > 0
+      ? Math.max(0, Math.min(100, (displayStartSec / displayTotalSec) * 100))
+      : 0;
 
   const bookmarkList = useMemo(
     () => Object.values(bookmarks).sort((a, b) => (a.savedAt < b.savedAt ? 1 : -1)),
@@ -694,8 +783,18 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
         onWaiting={() => setAudioLoading(true)}
         onCanPlay={() => setAudioLoading(false)}
         onLoadedMetadata={() => {
-          if (audioRef.current && Number.isFinite(audioRef.current.duration)) {
-            setDuration(audioRef.current.duration);
+          const el = audioRef.current;
+          if (!el) return;
+          if (Number.isFinite(el.duration)) {
+            setDuration(el.duration);
+          }
+          if (disclaimerEnd > 0 && autoSkippedDisclaimerKeyRef.current === chapterKey && el.currentTime < disclaimerEnd - 0.5) {
+            try {
+              el.currentTime = disclaimerEnd;
+              setCurrentTime(disclaimerEnd);
+            } catch {
+              // Ignore seek timing edge case
+            }
           }
         }}
         onEnded={handleAudioEnded}
@@ -874,15 +973,15 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
                             : 'Stream ready · eBible.org WEB (Public Domain)'}
                     </span>
                     <span className="font-mono tabular-nums shrink-0 text-slate-500 dark:text-slate-400">
-                      {formatTime(currentTime)} / {formatTime(duration)}
+                      {formatTime(Math.max(0, displayStartSec))} / {formatTime(effectiveDuration > 0 ? displayTotalSec : 0)}
                     </span>
                   </div>
                   <input
                     type="range"
-                    min={0}
-                    max={Math.max(1, duration || 1)}
+                    min={disclaimerEnd > 0 ? disclaimerEnd : 0}
+                    max={Math.max(disclaimerEnd + 1, effectiveDuration || 1)}
                     step={0.1}
-                    value={Math.min(currentTime, Math.max(1, duration || 1))}
+                    value={Math.max(disclaimerEnd > 0 ? disclaimerEnd : 0, Math.min(currentTime, Math.max(disclaimerEnd + 1, effectiveDuration || 1)))}
                     onChange={(e) => handleSeek(Number(e.target.value))}
                     className="md-slider w-full"
                     style={{
@@ -952,7 +1051,7 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
                     }`}
                   >
                     <SlidersHorizontal className="h-3 w-3" />
-                    Intro: {effectiveIntroOffset.toFixed(1)}s{hasSavedIntroOffset ? ' · saved' : ''}
+                    Heading: {Math.max(0, effectiveIntroOffset - disclaimerEnd).toFixed(1)}s{hasSavedIntroOffset ? ' · saved' : ''}
                   </button>
                   {activeVerseIdx === -2 && (
                     <button
@@ -960,13 +1059,13 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
                       onClick={() => handleSeek(effectiveIntroOffset)}
                       className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:underline"
                     >
-                      Skip intro
+                      Skip heading
                     </button>
                   )}
                 </div>
                 {activeVerseIdx === -2 && (
                   <span className="text-[11px] text-[var(--accent-soft-fg)] font-medium">
-                    Intro &amp; heading · Verse 1 waits until {effectiveIntroOffset.toFixed(1)}s
+                    Chapter heading · Verse 1 at {Math.max(0, effectiveIntroOffset - disclaimerEnd).toFixed(1)}s
                   </span>
                 )}
               </div>
@@ -974,8 +1073,10 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
               {showSyncControls && (
                 <div className="rounded-xl bg-white/75 dark:bg-black/25 px-3 py-2.5 space-y-2 text-[11px]">
                   <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Public-domain recordings read a short disclaimer and the chapter title before Verse 1.
-                    Tap <strong>Sync v1</strong> right when you hear Verse 1 begin, or fine-tune below — saved permanently on this device for {bookMeta.name} {chapter}.
+                    {disclaimerEnd > 0
+                      ? 'The remote recording’s disclaimer is skipped automatically so playback begins straight on the chapter heading.'
+                      : 'This chapter starts directly on the spoken chapter heading.'}{' '}
+                    Tap <strong>Sync v1</strong> if you ever want to fine-tune Verse 1 for {bookMeta.name} {chapter}.
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {[-2, -0.5, 0.5, 2].map((delta) => (
@@ -1051,13 +1152,9 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
                         />
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--accent-soft-fg)]">
-                        <span>
-                          {chapter === 1 && !customStreamUrl
-                            ? 'Reading public-domain intro & chapter heading...'
-                            : 'Reading chapter heading...'}
-                        </span>
+                        <span>Reading chapter heading...</span>
                         <span className="tabular-nums font-medium">
-                          v1 at {formatTime(effectiveIntroOffset)}
+                          v1 at {formatTime(Math.max(0, effectiveIntroOffset - disclaimerEnd))}
                         </span>
                       </div>
                     </div>

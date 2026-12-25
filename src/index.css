@@ -626,17 +626,17 @@ input[type="range"].md-slider::-moz-range-thumb {
 
 .sacred-ray-a {
   left: 2%;
-  animation: sacred-ray-sway-a 20s ease-in-out infinite;
+  animation: sacred-ray-sway-a 34s ease-in-out infinite;
 }
 
 .sacred-ray-b {
   right: 4%;
-  animation: sacred-ray-sway-b 26s ease-in-out infinite;
+  animation: sacred-ray-sway-b 42s ease-in-out infinite;
 }
 
 .sacred-ray-c {
   left: 34%;
-  animation: sacred-ray-sway-c 22s ease-in-out infinite;
+  animation: sacred-ray-sway-c 38s ease-in-out infinite;
 }
 
 .sacred-halo {
@@ -646,17 +646,17 @@ input[type="range"].md-slider::-moz-range-thumb {
     transparent 68%
   );
   filter: blur(20px);
-  animation: sacred-halo-breathe 8s ease-in-out infinite;
+  animation: sacred-halo-breathe 12s ease-in-out infinite;
   will-change: transform, opacity;
 }
 
 .sacred-cross {
-  animation: sacred-cross-breathe 8s ease-in-out infinite;
+  animation: sacred-cross-breathe 12s ease-in-out infinite;
   will-change: transform, opacity;
 }
 
 .sacred-bethlehem {
-  animation: sacred-bethlehem-shine 6.5s ease-in-out infinite;
+  animation: sacred-bethlehem-shine 10s ease-in-out infinite;
   will-change: transform, opacity;
 }
 
@@ -680,16 +680,16 @@ input[type="range"].md-slider::-moz-range-thumb {
   animation-iteration-count: infinite;
   will-change: transform, opacity;
 }
-.sacred-dove-1 { animation-duration: 30s; animation-delay: -5s; }
-.sacred-dove-2 { animation-duration: 38s; animation-delay: -19s; }
-.sacred-dove-3 { animation-duration: 34s; animation-delay: -27s; }
+.sacred-dove-1 { animation-duration: 68s; animation-delay: -10s; }
+.sacred-dove-2 { animation-duration: 82s; animation-delay: -38s; }
+.sacred-dove-3 { animation-duration: 74s; animation-delay: -54s; }
 
 .sacred-bird-flap {
-  animation: sacred-bird-flap 1.4s ease-in-out infinite;
+  animation: sacred-bird-flap 2.6s ease-in-out infinite;
   transform-origin: center;
 }
 .sacred-bird-flap-slow {
-  animation: sacred-bird-flap 1.9s ease-in-out infinite;
+  animation: sacred-bird-flap 3.4s ease-in-out infinite;
   transform-origin: center;
 }
 
@@ -699,8 +699,8 @@ input[type="range"].md-slider::-moz-range-thumb {
   animation-iteration-count: infinite;
   will-change: transform, opacity;
 }
-.sacred-songbird-1 { animation-duration: 28s; animation-delay: -4s; }
-.sacred-songbird-2 { animation-duration: 36s; animation-delay: -17s; }
+.sacred-songbird-1 { animation-duration: 62s; animation-delay: -8s; }
+.sacred-songbird-2 { animation-duration: 76s; animation-delay: -34s; }
 
 .sacred-butterfly-path {
   animation-name: sacred-butterfly-path;
@@ -710,7 +710,7 @@ input[type="range"].md-slider::-moz-range-thumb {
 }
 
 .sacred-butterfly-flap {
-  animation: sacred-butterfly-flap 0.55s ease-in-out infinite;
+  animation: sacred-butterfly-flap 1.1s ease-in-out infinite;
   transform-origin: center;
 }
 
@@ -719,12 +719,12 @@ input[type="range"].md-slider::-moz-range-thumb {
   animation-iteration-count: infinite;
   will-change: transform, opacity;
 }
-.sacred-fish-1 { animation-name: sacred-fish-swim-r; animation-duration: 32s; animation-delay: -8s; }
-.sacred-fish-2 { animation-name: sacred-fish-swim-l; animation-duration: 40s; animation-delay: -22s; }
+.sacred-fish-1 { animation-name: sacred-fish-swim-r; animation-duration: 70s; animation-delay: -14s; }
+.sacred-fish-2 { animation-name: sacred-fish-swim-l; animation-duration: 86s; animation-delay: -42s; }
 
 .sacred-lamb {
-  animation: sacred-lamb-walk 44s linear infinite;
-  animation-delay: -10s;
+  animation: sacred-lamb-walk 90s linear infinite;
+  animation-delay: -18s;
   will-change: transform, opacity;
 }
 
@@ -734,9 +734,9 @@ input[type="range"].md-slider::-moz-range-thumb {
   animation-iteration-count: infinite;
   will-change: transform, opacity;
 }
-.sacred-float-a { animation-duration: 7.5s; animation-delay: -1s; }
-.sacred-float-b { animation-duration: 8.5s; animation-delay: -3.5s; }
-.sacred-float-c { animation-duration: 6.8s; animation-delay: -2s; }
+.sacred-float-a { animation-duration: 13s; animation-delay: -2s; }
+.sacred-float-b { animation-duration: 15s; animation-delay: -6s; }
+.sacred-float-c { animation-duration: 12s; animation-delay: -4s; }
 
 .sacred-leaf {
   animation-name: sacred-leaf-fall;
@@ -744,9 +744,9 @@ input[type="range"].md-slider::-moz-range-thumb {
   animation-iteration-count: infinite;
   will-change: transform, opacity;
 }
-.sacred-leaf-1 { animation-duration: 21s; animation-delay: -3s; }
-.sacred-leaf-2 { animation-duration: 25s; animation-delay: -12s; }
-.sacred-leaf-3 { animation-duration: 23s; animation-delay: -18s; }
+.sacred-leaf-1 { animation-duration: 42s; animation-delay: -6s; }
+.sacred-leaf-2 { animation-duration: 50s; animation-delay: -22s; }
+.sacred-leaf-3 { animation-duration: 46s; animation-delay: -34s; }
 
 .sacred-mini-cross {
   animation-name: sacred-mini-cross-rise;
@@ -755,9 +755,9 @@ input[type="range"].md-slider::-moz-range-thumb {
   will-change: transform, opacity;
   filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.45));
 }
-.sacred-mini-cross-1 { animation-duration: 24s; animation-delay: -4s; }
-.sacred-mini-cross-2 { animation-duration: 28s; animation-delay: -15s; }
-.sacred-mini-cross-3 { animation-duration: 26s; animation-delay: -9s; }
+.sacred-mini-cross-1 { animation-duration: 48s; animation-delay: -8s; }
+.sacred-mini-cross-2 { animation-duration: 56s; animation-delay: -28s; }
+.sacred-mini-cross-3 { animation-duration: 52s; animation-delay: -16s; }
 
 .sacred-mote {
   background: radial-gradient(

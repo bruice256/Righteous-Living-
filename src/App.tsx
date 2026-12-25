@@ -116,6 +116,8 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { CreatorSection } from './components/CreatorSection';
 import { BibleView } from './components/BibleView';
 import { ChatView } from './components/ChatView';
+import { SacredAmbientLayer } from './components/SacredAmbientLayer';
+import type { BibleRefTarget } from './lib/bibleRefParser';
 
 const PREFS_LOCAL_KEY = 'selah_user_prefs_v1';
 const LOCAL_JOURNAL_KEY = 'selah_local_journal_v1';
@@ -188,6 +190,7 @@ function RighteousLivingApp() {
   const [authError, setAuthError] = useState('');
 
   const [activeView, setActiveView] = useState<AppView>('today');
+  const [bibleJumpTarget, setBibleJumpTarget] = useState<(BibleRefTarget & { token: number }) | null>(null);
   const [prefs, setPrefs] = useState<UserPreferences>(loadLocalPrefs);
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
 
@@ -961,9 +964,17 @@ function RighteousLivingApp() {
   ];
 
   return (
-    <div className="min-h-screen flex flex-col bg-transparent text-[#1f1f1f] dark:text-[#e6eaf2]">
+    <div className="min-h-screen flex flex-col bg-transparent text-[#1f1f1f] dark:text-[#e6eaf2] relative">
+      {/* Ultra-calm, reverent Christian ambient animation layer (respects Animations toggle & reduced motion) */}
+      <SacredAmbientLayer enabled={prefs.animationsEnabled} />
       {/* Desktop & Mobile Top Navigation Bar (Strict 3-zone Top Bar Contract) */}
       <header className="sticky top-0 z-30 h-14 md:h-16 bg-white/88 dark:bg-[#14171d]/88 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
+        {prefs.animationsEnabled && (
+          <div
+            aria-hidden="true"
+            className="sacred-header-glow pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px]"
+          />
+        )}
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
           {/* Zone 1: Single-line brand wordmark */}
           <button
@@ -1457,6 +1468,7 @@ function RighteousLivingApp() {
                 isOwner={isOwner}
                 onSaveQuote={handleSaveQuote}
                 onToast={showToast}
+                jumpTarget={bibleJumpTarget}
               />
             </motion.div>
           )}
@@ -1714,6 +1726,10 @@ function RighteousLivingApp() {
                 onGoogleSignIn={handleSignIn}
                 onRefreshUser={handleRefreshUser}
                 onNotice={showToast}
+                onOpenBibleRef={(target) => {
+                  setBibleJumpTarget({ ...target, token: Date.now() });
+                  setActiveView('bible');
+                }}
               />
             </motion.div>
           )}

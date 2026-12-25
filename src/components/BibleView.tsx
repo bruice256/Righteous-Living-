@@ -20,6 +20,7 @@ import {
   WifiOff,
   X,
   AlignCenter,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { SavedQuote, UserPreferences } from '../types';
 import { formatTime } from '../types';
@@ -53,12 +54,14 @@ import {
 } from '../lib/bibleStore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { ResourcesHubView } from './ResourcesHubView';
+import type { BibleRefTarget } from '../lib/bibleRefParser';
 
 interface BibleViewProps {
   prefs: UserPreferences;
   isOwner: boolean;
   onSaveQuote: (quote: Omit<SavedQuote, 'id' | 'savedAt'>) => void;
   onToast: (msg: string) => void;
+  jumpTarget?: (BibleRefTarget & { token: number }) | null;
 }
 
 type BibleSubTab = 'read' | 'books' | 'search' | 'saved' | 'audio_links' | 'partners';
@@ -72,11 +75,38 @@ interface SearchHit {
 }
 
 const SPEEDS = [0.75, 0.9, 1, 1.25, 1.5, 2];
+const BIBLE_SYNC_STORAGE_KEY = 'righteous_living_bible_sync_v1';
+
+function loadIntroOffsets(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(BIBLE_SYNC_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 180) {
+        clean[k] = Number(v.toFixed(1));
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function saveIntroOffsets(map: Record<string, number>): void {
+  try {
+    localStorage.setItem(BIBLE_SYNC_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
 
 const OT_GROUPS: BibleGroup[] = ['Law', 'History', 'Poetry & Wisdom', 'Major Prophets', 'Minor Prophets'];
 const NT_GROUPS: BibleGroup[] = ['Gospels', 'Church History', 'Pauline Epistles', 'General Epistles', 'Prophecy'];
 
-export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewProps) {
+export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: BibleViewProps) {
   const isOnline = useOnlineStatus();
 
   const initialPos = useMemo(() => loadBibleLastPosition(), []);
@@ -111,6 +141,7 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewPro
   // Chapter audio streaming state
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const rafRef = useRef<number | null>(null);
+  const headingRef = useRef<HTMLElement | null>(null);
   const verseRefs = useRef<Array<HTMLDivElement | null>>([]);
   const [audioMap, setAudioMap] = useState<BibleAudioOverrideMap>(() => loadLocalBibleAudioMap());
   const [isPlaying, setIsPlaying] = useState(false);
@@ -123,6 +154,19 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewPro
   const [followVerse, setFollowVerse] = useState(true);
   const autoPlayAfterChapterChangeRef = useRef(false);
 
+  // Per-chapter spoken intro / disclaimer offset calibration
+  const [introOffsetMap, setIntroOffsetMap] = useState<Record<string, number>>(() => loadIntroOffsets());
+  const [showSyncControls, setShowSyncControls] = useState(false);
+
+  // Temporary verse spotlight when jumping from a clickable Bible reference link
+  const [linkedVerseRange, setLinkedVerseRange] = useState<{
+    bookId: string;
+    chapter: number;
+    start: number;
+    end: number;
+  } | null>(null);
+  const pendingScrollVerseRef = useRef<{ bookId: string; chapter: number; verse: number } | null>(null);
+
   // Owner bulk audio links importer state
   const [importText, setImportText] = useState('');
   const [templateUrl, setTemplateUrl] = useState('https://ebible.org/eng-webbe/mp3/eng-webbe_{CODE}_{CH}.mp3');
@@ -131,17 +175,36 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewPro
 
   const bookMeta = BIBLE_BOOK_MAP[bookId] || BIBLE_BOOKS[0];
   const chapterVerses = useMemo(() => {
-    if (!bookData) return [];
+    if (!bookData || bookData.id !== bookId) return [];
     return bookData.chapters[chapter - 1] || [];
-  }, [bookData, chapter]);
+  }, [bookData, bookId, chapter]);
 
   const chapterKey = `${bookId}:${chapter}`;
   const customStreamUrl = audioMap[chapterKey];
   const activeAudioUrl = customStreamUrl || getDefaultChapterAudioUrl(bookId, chapter);
+  const hasSavedIntroOffset = Object.prototype.hasOwnProperty.call(introOffsetMap, chapterKey);
+  const defaultIntroOffset = customStreamUrl ? 3 : chapter === 1 ? 11 : 3.5;
+  const rawIntroOffset = hasSavedIntroOffset ? introOffsetMap[chapterKey] : defaultIntroOffset;
+  const effectiveIntroOffset =
+    duration > 0
+      ? hasSavedIntroOffset
+        ? Math.max(0, Math.min(rawIntroOffset, Math.max(0, duration - 1)))
+        : Math.max(0, Math.min(rawIntroOffset, duration * 0.25))
+      : rawIntroOffset;
 
   // Fetch owner's cloud-published custom audio overrides once on mount (if online)
   useEffect(() => {
-    void fetchBibleAudioMapFromCloud().then((map) => setAudioMap(map));
+    let active = true;
+    void fetchBibleAudioMapFromCloud()
+      .then((map) => {
+        if (active) setAudioMap(map);
+      })
+      .catch(() => {
+        // Keep local cache safely on transient network failure
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Load current book JSON offline
@@ -169,6 +232,7 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewPro
 
   useEffect(() => {
     saveBibleLastPosition(bookId, chapter);
+    verseRefs.current = [];
     setActiveVerseAction(null);
     setCurrentTime(0);
     setDuration(0);
@@ -222,16 +286,27 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewPro
     };
   }, [isPlaying]);
 
-  // Character-weighted verse pacing estimate while streaming chapter audio
+  // Character-weighted verse pacing estimate with dedicated spoken intro/heading phase (-2)
   const { activeVerseIdx, activeVersePct } = useMemo(() => {
-    if (!duration || duration <= 0 || chapterVerses.length === 0 || (!isPlaying && currentTime <= 0.2)) {
+    if (chapterVerses.length === 0 || (!isPlaying && currentTime <= 0.15)) {
+      return { activeVerseIdx: -1, activeVersePct: 0 };
+    }
+    // Spoken intro / public-domain disclaimer / chapter heading phase
+    if (effectiveIntroOffset > 0 && currentTime < effectiveIntroOffset) {
+      return {
+        activeVerseIdx: -2,
+        activeVersePct: Math.max(0, Math.min(100, (currentTime / Math.max(0.5, effectiveIntroOffset)) * 100)),
+      };
+    }
+    if (!duration || duration <= 0) {
       return { activeVerseIdx: -1, activeVersePct: 0 };
     }
     const weights = chapterVerses.map((v) => Math.max(12, v.length));
     const totalW = weights.reduce((a, b) => a + b, 0);
-    // Reserve ~2.5s opening announcement ("Genesis chapter 1") gently when duration is long enough
-    const leadIn = duration > 15 ? 2.5 : 0;
-    const effective = Math.max(0, Math.min(1, (currentTime - leadIn) / Math.max(1, duration - leadIn)));
+    // Trim ~1.5s trailing silence at chapter end so final verse pacing lands cleanly
+    const effectiveEnd = Math.max(effectiveIntroOffset + 1, duration - 1.5);
+    const span = Math.max(1, effectiveEnd - effectiveIntroOffset);
+    const effective = Math.max(0, Math.min(1, (currentTime - effectiveIntroOffset) / span));
     const target = effective * totalW;
     let acc = 0;
     for (let i = 0; i < weights.length; i++) {
@@ -244,11 +319,19 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewPro
       acc += weights[i];
     }
     return { activeVerseIdx: chapterVerses.length - 1, activeVersePct: 100 };
-  }, [chapterVerses, currentTime, duration, isPlaying]);
+  }, [chapterVerses, currentTime, duration, isPlaying, effectiveIntroOffset]);
 
-  // Auto-scroll smoothly to followed verse
+  // Auto-scroll smoothly to followed heading (-2) or active verse
   useEffect(() => {
-    if (!followVerse || !isPlaying || activeVerseIdx < 0 || subTab !== 'read') return;
+    if (!followVerse || !isPlaying || subTab !== 'read') return;
+    if (activeVerseIdx === -2) {
+      headingRef.current?.scrollIntoView({
+        behavior: prefs.animationsEnabled ? 'smooth' : 'auto',
+        block: 'center',
+      });
+      return;
+    }
+    if (activeVerseIdx < 0) return;
     const el = verseRefs.current[activeVerseIdx];
     if (el) {
       el.scrollIntoView({ behavior: prefs.animationsEnabled ? 'smooth' : 'auto', block: 'center' });
@@ -260,6 +343,8 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewPro
     if (!meta) return;
     const clampedCh = Math.max(1, Math.min(meta.chapters, targetChapter));
     autoPlayAfterChapterChangeRef.current = keepAutoPlay;
+    setLinkedVerseRange(null);
+    pendingScrollVerseRef.current = null;
     setBookId(targetBookId);
     setChapter(clampedCh);
     setTestament(meta.testament);
@@ -267,6 +352,72 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewPro
     setSubTab('read');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
+
+  // Handle clickable Bible reference links (e.g. John 3:1-6 from Fellowship Chat)
+  useEffect(() => {
+    if (!jumpTarget) return;
+    const meta = BIBLE_BOOK_MAP[jumpTarget.bookId];
+    if (!meta) return;
+    const clampedCh = Math.max(1, Math.min(meta.chapters, jumpTarget.chapter));
+    autoPlayAfterChapterChangeRef.current = false;
+    setBookId(jumpTarget.bookId);
+    setChapter(clampedCh);
+    setTestament(meta.testament);
+    setExpandedBookId(jumpTarget.bookId);
+    setSubTab('read');
+    if (jumpTarget.verseStart && jumpTarget.verseStart > 0) {
+      const start = jumpTarget.verseStart;
+      const end = jumpTarget.verseEnd && jumpTarget.verseEnd >= start ? jumpTarget.verseEnd : start;
+      setLinkedVerseRange({ bookId: jumpTarget.bookId, chapter: clampedCh, start, end });
+      pendingScrollVerseRef.current = { bookId: jumpTarget.bookId, chapter: clampedCh, verse: start };
+    } else {
+      setLinkedVerseRange(null);
+      pendingScrollVerseRef.current = null;
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [jumpTarget?.token]);
+
+  // Smoothly scroll to linked verse once target book JSON finishes loading
+  useEffect(() => {
+    const pending = pendingScrollVerseRef.current;
+    if (!pending || loadingBook || !bookData || subTab !== 'read') return;
+    if (pending.bookId !== bookId || pending.chapter !== chapter) return;
+    const idx = Math.max(0, Math.min(chapterVerses.length - 1, pending.verse - 1));
+    const timer = window.setTimeout(() => {
+      const el = verseRefs.current[idx];
+      if (el) {
+        el.scrollIntoView({ behavior: prefs.animationsEnabled ? 'smooth' : 'auto', block: 'center' });
+      }
+      pendingScrollVerseRef.current = null;
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [loadingBook, bookData, bookId, chapter, chapterVerses.length, subTab, prefs.animationsEnabled]);
+
+  const updateChapterIntroOffset = (nextOffset: number) => {
+    const clamped = Number(Math.max(0, Math.min(180, nextOffset)).toFixed(1));
+    setIntroOffsetMap((prev) => {
+      const updated = { ...prev, [chapterKey]: clamped };
+      saveIntroOffsets(updated);
+      return updated;
+    });
+  };
+
+  const handleSyncVerseOneNow = () => {
+    const liveTime = audioRef.current ? audioRef.current.currentTime : currentTime;
+    const snapped = Number(Math.max(0, Math.min(180, liveTime)).toFixed(1));
+    updateChapterIntroOffset(snapped);
+    onToast(`Locked Verse 1 start at ${formatTime(snapped)} for ${bookMeta.name} ${chapter}.`);
+  };
+
+  const handleResetIntroOffset = () => {
+    setIntroOffsetMap((prev) => {
+      const updated = { ...prev };
+      delete updated[chapterKey];
+      saveIntroOffsets(updated);
+      return updated;
+    });
+    onToast(`Reset intro timing for ${bookMeta.name} ${chapter} to default (${defaultIntroOffset.toFixed(1)}s).`);
+  };
 
   const handleTogglePlay = async () => {
     const el = audioRef.current;
@@ -780,6 +931,83 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewPro
                 </p>
               )}
 
+              {/* Compact intro & Verse 1 alignment bar */}
+              <div className="pt-2 border-t border-black/5 dark:border-white/5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleSyncVerseOneNow}
+                    className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] px-2.5 py-1 text-[11px] font-semibold hover:opacity-90 active:scale-95 transition-all"
+                    title="Tap right when the reader starts Verse 1"
+                  >
+                    Sync v1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSyncControls((s) => !s)}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      showSyncControls
+                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                        : 'bg-black/5 dark:bg-white/10 text-slate-600 dark:text-slate-300 hover:bg-black/10 dark:hover:bg-white/15'
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3 w-3" />
+                    Intro: {effectiveIntroOffset.toFixed(1)}s{hasSavedIntroOffset ? ' · saved' : ''}
+                  </button>
+                  {activeVerseIdx === -2 && (
+                    <button
+                      type="button"
+                      onClick={() => handleSeek(effectiveIntroOffset)}
+                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:underline"
+                    >
+                      Skip intro
+                    </button>
+                  )}
+                </div>
+                {activeVerseIdx === -2 && (
+                  <span className="text-[11px] text-[var(--accent-soft-fg)] font-medium">
+                    Intro &amp; heading · Verse 1 waits until {effectiveIntroOffset.toFixed(1)}s
+                  </span>
+                )}
+              </div>
+
+              {showSyncControls && (
+                <div className="rounded-xl bg-white/75 dark:bg-black/25 px-3 py-2.5 space-y-2 text-[11px]">
+                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Public-domain recordings read a short disclaimer and the chapter title before Verse 1.
+                    Tap <strong>Sync v1</strong> right when you hear Verse 1 begin, or fine-tune below — saved permanently on this device for {bookMeta.name} {chapter}.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[-2, -0.5, 0.5, 2].map((delta) => (
+                      <button
+                        key={delta}
+                        type="button"
+                        onClick={() => updateChapterIntroOffset(effectiveIntroOffset + delta)}
+                        className="rounded-full bg-slate-200/80 dark:bg-slate-700/80 hover:bg-slate-300 dark:hover:bg-slate-600 px-2.5 py-1 font-medium tabular-nums transition-colors"
+                      >
+                        {delta > 0 ? `+${delta}s` : `${delta}s`}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => handleSeek(effectiveIntroOffset)}
+                      className="rounded-full bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] px-2.5 py-1 font-medium hover:opacity-90"
+                    >
+                      Jump to v1
+                    </button>
+                    {hasSavedIntroOffset && (
+                      <button
+                        type="button"
+                        onClick={handleResetIntroOffset}
+                        className="rounded-full px-2.5 py-1 text-slate-500 hover:text-red-500 transition-colors"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {audioError && (
                 <p className="text-[11px] text-red-600 dark:text-red-400">{audioError}</p>
               )}
@@ -794,13 +1022,46 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewPro
               <p className="text-sm text-red-600 dark:text-red-400 text-center py-12">{loadError}</p>
             ) : (
               <div className="max-w-3xl mx-auto space-y-1.5">
-                <header className="mb-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-baseline justify-between gap-4">
-                  <h3 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight">
-                    {bookMeta.name} {chapter}
-                  </h3>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                    {chapterVerses.filter((v) => v.trim()).length} verses · WEB
-                  </span>
+                <header
+                  ref={headingRef}
+                  className={`mb-6 rounded-2xl transition-all duration-300 ${
+                    followVerse && activeVerseIdx === -2
+                      ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent-ring)] px-4 py-3.5'
+                      : 'pb-4 border-b border-slate-100 dark:border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-baseline justify-between gap-4">
+                    <h3
+                      className={`font-display text-2xl sm:text-3xl font-semibold tracking-tight transition-colors ${
+                        followVerse && activeVerseIdx === -2 ? 'text-[var(--accent-soft-fg)]' : ''
+                      }`}
+                    >
+                      {bookMeta.name} {chapter}
+                    </h3>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                      {chapterVerses.filter((v) => v.trim()).length} verses · WEB
+                    </span>
+                  </div>
+                  {followVerse && activeVerseIdx === -2 && (
+                    <div className="mt-2.5 space-y-1.5">
+                      <div className="h-1 w-full rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[var(--accent)] transition-all duration-100"
+                          style={{ width: `${activeVersePct}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--accent-soft-fg)]">
+                        <span>
+                          {chapter === 1 && !customStreamUrl
+                            ? 'Reading public-domain intro & chapter heading...'
+                            : 'Reading chapter heading...'}
+                        </span>
+                        <span className="tabular-nums font-medium">
+                          v1 at {formatTime(effectiveIntroOffset)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </header>
 
                 {chapterVerses.map((text, idx) => {
@@ -819,7 +1080,14 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewPro
                   const hl = highlights[vKey];
                   const hlSwatch = hl ? HIGHLIGHT_SWATCHES.find((s) => s.id === hl.color) : null;
                   const isBookmarked = Boolean(bookmarks[vKey]);
-                  const isFollowed = followVerse && activeVerseIdx === idx && (isPlaying || currentTime > 0.2);
+                  const isFollowed = followVerse && activeVerseIdx === idx && (isPlaying || currentTime > 0.15);
+                  const isLinked = Boolean(
+                    linkedVerseRange &&
+                      linkedVerseRange.bookId === bookId &&
+                      linkedVerseRange.chapter === chapter &&
+                      verseNum >= linkedVerseRange.start &&
+                      verseNum <= linkedVerseRange.end,
+                  );
                   const isSelected = activeVerseAction === verseNum;
 
                   const words = isFollowed ? text.split(/\s+/) : [];
@@ -836,12 +1104,14 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast }: BibleViewPro
                       }}
                       className={`rounded-2xl transition-all duration-300 ${
                         hlSwatch
-                          ? hlSwatch.bgClass
+                          ? `${hlSwatch.bgClass} ${isLinked ? 'ring-2 ring-[var(--accent)]' : ''}`
                           : isFollowed
                             ? 'bg-[var(--accent-soft)] ring-1 ring-[var(--accent-ring)]'
-                            : isSelected
-                              ? 'bg-slate-50 dark:bg-white/[0.04]'
-                              : 'hover:bg-slate-50/70 dark:hover:bg-white/[0.025]'
+                            : isLinked
+                              ? 'bg-[var(--accent-soft)]/70 ring-2 ring-[var(--accent)]'
+                              : isSelected
+                                ? 'bg-slate-50 dark:bg-white/[0.04]'
+                                : 'hover:bg-slate-50/70 dark:hover:bg-white/[0.025]'
                       }`}
                     >
                       <button

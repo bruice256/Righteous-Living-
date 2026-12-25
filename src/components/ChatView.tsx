@@ -62,6 +62,7 @@ import {
   type LocalChatSettings,
 } from '../lib/chatUtils';
 import { AuthPanel } from './AuthPanel';
+import { parseBibleRefSegments, type BibleRefTarget } from '../lib/bibleRefParser';
 
 interface ChatViewProps {
   user: User | null;
@@ -69,6 +70,7 @@ interface ChatViewProps {
   onGoogleSignIn: () => Promise<void> | void;
   onRefreshUser: () => Promise<void>;
   onNotice: (msg: string) => void;
+  onOpenBibleRef?: (target: BibleRefTarget) => void;
 }
 
 function VoiceNoteBubble({
@@ -162,6 +164,7 @@ export function ChatView({
   onGoogleSignIn,
   onRefreshUser,
   onNotice,
+  onOpenBibleRef,
 }: ChatViewProps) {
   const [rooms, setRooms] = useState<ChatRoom[]>([]);
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
@@ -1208,7 +1211,29 @@ export function ChatView({
                             />
                           ) : (
                             <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
-                              {msg.text}
+                              {onOpenBibleRef
+                                ? parseBibleRefSegments(msg.text || '').map((seg, si) =>
+                                    seg.kind === 'ref' && seg.target ? (
+                                      <button
+                                        key={si}
+                                        type="button"
+                                        onClick={() => onOpenBibleRef(seg.target!)}
+                                        className={`inline font-medium underline underline-offset-2 transition-opacity ${
+                                          isMine
+                                            ? 'decoration-white/80 text-white hover:opacity-80'
+                                            : 'decoration-[var(--accent)]/70 text-[var(--accent)] hover:opacity-75'
+                                        }`}
+                                        title={`Open ${seg.target.bookName} ${seg.target.chapter}${
+                                          seg.target.verseStart ? `:${seg.target.verseStart}` : ''
+                                        } in Bible`}
+                                      >
+                                        {seg.text}
+                                      </button>
+                                    ) : (
+                                      <span key={si}>{seg.text}</span>
+                                    ),
+                                  )
+                                : msg.text}
                             </p>
                           )}
                           <div className={`mt-1 flex items-center justify-end gap-2 text-[10px] tabular-nums ${isMine ? 'text-white/75' : 'text-slate-400'}`}>

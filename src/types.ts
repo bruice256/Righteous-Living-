@@ -283,12 +283,77 @@ export const DEFAULT_PREFS: UserPreferences = {
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   appName: 'Selah',
-  tagline: 'Daily guided audio, scripture & stillness',
-  organization: 'Your Ministry Template',
-  welcomeMessage: 'Pause, listen, and pray as you go. Every session keeps text and audio in step.',
+  tagline: 'Daily walk with Jesus · Aluta Continua',
+  organization: 'Talent Bruice · Mystery Nkore',
+  welcomeMessage: 'I am the extraordinary Untold — living rightly with God and people, aligned with His will, in love and discipleship.',
   announcement: '',
   defaultColorTheme: 'blue',
   contactUrl: '',
+};
+
+export interface CreatorPhoto {
+  url: string;
+  caption: string;
+  isPortrait: boolean;
+}
+
+export const CREATOR_PROFILE = {
+  name: 'Talent Bruice',
+  handle: 'Mystery Nkore',
+  affirmation: 'I am the extraordinary Untold',
+  motivation: 'Aluta Continua',
+  primaryPortrait: '/assets/aistudio/IMG-20261012-WA0030__1__55e0a924.jpg',
+  priorities: [
+    'Living rightly with God and fellow people',
+    "Living a life that aligns with God's will",
+    'Love',
+    'Discipleship',
+    'Christianity',
+    'Living life to the fullest',
+    'Daily walk with Jesus Christ',
+  ],
+  gallery: [
+    {
+      url: '/assets/aistudio/IMG-20261012-WA0030__1__55e0a924.jpg',
+      caption: 'Talent Bruice · Mystery Nkore',
+      isPortrait: true,
+    },
+    {
+      url: '/assets/aistudio/IMG-20260916-WA0017__1__b0610450.jpg',
+      caption: 'Serving with heart and purpose',
+      isPortrait: true,
+    },
+    {
+      url: '/assets/aistudio/IMG-20261028-WA0081_3521ad7f.jpg',
+      caption: 'Steady in calling and service',
+      isPortrait: true,
+    },
+    {
+      url: '/assets/aistudio/IMG-20261012-WA0019__1__65b4bdf4.jpg',
+      caption: 'Aluta Continua',
+      isPortrait: true,
+    },
+    {
+      url: '/assets/aistudio/IMG_20240611_103531_572__1__346ef5b0.jpg',
+      caption: 'Quiet reflection in creation',
+      isPortrait: true,
+    },
+    {
+      url: '/assets/aistudio/IMG_20240611_085638_203__1__470951eb.jpg',
+      caption: 'Green hills & stillness',
+      isPortrait: false,
+    },
+    {
+      url: '/assets/aistudio/IMG_20240611_101714_702__1__0c134287.jpg',
+      caption: 'Valley & morning light',
+      isPortrait: false,
+    },
+  ] as CreatorPhoto[],
+  scenicCovers: [
+    { label: 'Green Hills', url: '/assets/aistudio/IMG_20240611_085638_203__1__470951eb.jpg' },
+    { label: 'Mountain Valley', url: '/assets/aistudio/IMG_20240611_101714_702__1__0c134287.jpg' },
+    { label: 'Talent Portrait', url: '/assets/aistudio/IMG-20261012-WA0030__1__55e0a924.jpg' },
+  ],
 };
 
 export function formatTime(seconds: number): string {

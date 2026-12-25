@@ -71,6 +71,7 @@ import {
 import {
   CATEGORIES,
   CATEGORY_MAP,
+  CREATOR_PROFILE,
   DEFAULT_APP_SETTINGS,
   DEFAULT_PREFS,
   GENERATED_IMAGES,
@@ -110,6 +111,7 @@ import { OwnerStudioView } from './components/OwnerStudioView';
 import { PrayerAndJournalView } from './components/PrayerAndJournalView';
 import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { CreatorSection } from './components/CreatorSection';
 
 const PREFS_LOCAL_KEY = 'selah_user_prefs_v1';
 const LOCAL_JOURNAL_KEY = 'selah_local_journal_v1';
@@ -1075,7 +1077,7 @@ function SelahApp() {
                 <div className="lg:col-span-6 rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-6 sm:p-8 lg:p-10 flex flex-col justify-between">
                   <div>
                     <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                      {getGreeting()} · {formatDisplayDate(selectedDateIso)}
+                      {getGreeting()} · {formatDisplayDate(selectedDateIso)} · {CREATOR_PROFILE.motivation}
                       {usingOfflineFallback ? ' · Offline template library' : ''}
                     </p>
                     <h1 className="mt-3 font-display text-3xl sm:text-4xl font-semibold tracking-tight leading-[1.15] text-balance">
@@ -1411,6 +1413,8 @@ function SelahApp() {
                   </button>
                 </section>
               )}
+              {/* Personal Host & Vision Section */}
+              <CreatorSection />
             </motion.div>
           )}
 
@@ -1957,7 +1961,7 @@ function SelahApp() {
       {/* Subtle clean footer (desktop) */}
       <footer className="hidden md:block border-t border-slate-200/70 dark:border-slate-800/70 py-6">
         <div className="max-w-7xl mx-auto px-8 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-          <span>{appSettings.appName} · {appSettings.organization || 'Daily Prayer Template'}</span>
+          <span>{appSettings.appName} · {CREATOR_PROFILE.name} · {CREATOR_PROFILE.handle} · {CREATOR_PROFILE.motivation}</span>
           <div className="flex items-center gap-5">
             <a
               href={`/api/export-android-kit?appName=${encodeURIComponent(appSettings.appName || 'Selah')}&packageId=com.selah.dailyprayer`}

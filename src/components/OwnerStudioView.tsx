@@ -33,6 +33,7 @@ import {
   CATEGORIES,
   CATEGORY_MAP,
   COLOR_THEMES,
+  CREATOR_PROFILE,
   GENERATED_IMAGES,
   formatBytes,
   formatTime,
@@ -82,6 +83,7 @@ const PRESET_COVERS = [
   { label: 'Open Book', url: GENERATED_IMAGES.scripture },
   { label: 'Acoustic Worship', url: GENERATED_IMAGES.music },
   { label: 'Sunlit Forest', url: GENERATED_IMAGES.video },
+  ...CREATOR_PROFILE.scenicCovers,
 ];
 
 function createEmptyDraft(ownerUid: string): Omit<ContentItem, 'createdAt' | 'updatedAt'> {
@@ -1077,7 +1079,7 @@ export function OwnerStudioView({
                       />
                     </label>
                   </div>
-                  <div className="grid grid-cols-5 gap-2">
+                  <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
                     {PRESET_COVERS.map((preset) => (
                       <button
                         key={preset.url}
@@ -1090,7 +1092,13 @@ export function OwnerStudioView({
                         }`}
                         title={preset.label}
                       >
-                        <img src={preset.url} alt={preset.label} className="w-full h-full object-cover" />
+                        <img
+                          src={preset.url}
+                          alt={preset.label}
+                          className={`w-full h-full object-cover ${
+                            preset.url === CREATOR_PROFILE.primaryPortrait ? 'object-top' : 'object-center'
+                          }`}
+                        />
                       </button>
                     ))}
                   </div>

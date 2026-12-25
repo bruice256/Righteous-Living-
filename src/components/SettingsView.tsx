@@ -21,7 +21,7 @@ import type {
   FontSize,
   UserPreferences,
 } from '../types';
-import { AMBIENT_PRESETS, COLOR_THEMES, formatBytes } from '../types';
+import { AMBIENT_PRESETS, COLOR_THEMES, CREATOR_PROFILE, formatBytes } from '../types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { AuthPanel } from './AuthPanel';
 
@@ -401,6 +401,27 @@ export function SettingsView({
           <Trash2 className="h-3.5 w-3.5" />
           Clear Offline Cache
         </button>
+      </section>
+
+      {/* About & Vision */}
+      <section className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex items-center gap-4">
+        <img
+          src={CREATOR_PROFILE.primaryPortrait}
+          alt={CREATOR_PROFILE.name}
+          referrerPolicy="no-referrer"
+          className="h-16 w-16 rounded-2xl object-cover object-top shrink-0 bg-slate-100 dark:bg-slate-800"
+        />
+        <div className="min-w-0">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {CREATOR_PROFILE.handle} · {CREATOR_PROFILE.motivation}
+          </p>
+          <h2 className="font-display text-base font-semibold truncate">
+            {CREATOR_PROFILE.name}
+          </h2>
+          <p className="mt-0.5 font-reading-serif text-sm italic text-[var(--accent)]">
+            &ldquo;{CREATOR_PROFILE.affirmation}&rdquo;
+          </p>
+        </div>
       </section>
     </div>
   );

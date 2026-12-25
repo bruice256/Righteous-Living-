@@ -49,14 +49,23 @@ import {
   Sunset,
   Clock,
 } from 'lucide-react';
+import { deleteObject, ref as storageRef } from 'firebase/storage';
+import {
+  deleteFirestoreMedia,
+  isFirestoreMediaUrl,
+  loadFirestoreMediaBlob,
+  triggerBlobDownload,
+} from './lib/firestoreMedia';
 import {
   auth,
   db,
+  friendlyAuthError,
   googleProvider,
   handleFirestoreError,
   isOwnerEmail,
   OperationType,
   OWNER_EMAIL,
+  storage,
   testConnection,
 } from './lib/firebase';
 import {
@@ -169,6 +178,7 @@ function SelahApp() {
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [emailVerifiedFlag, setEmailVerifiedFlag] = useState(false);
   const [authError, setAuthError] = useState('');
 
   const [activeView, setActiveView] = useState<AppView>('today');
@@ -216,7 +226,7 @@ function SelahApp() {
 
   const [toastMsg, setToastMsg] = useState('');
 
-  const isOwner = Boolean(user && isOwnerEmail(user.email, user.emailVerified));
+  const isOwner = Boolean(user && isOwnerEmail(user.email, emailVerifiedFlag || user.emailVerified));
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -255,10 +265,21 @@ function SelahApp() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
       setUser(u);
+      setEmailVerifiedFlag(Boolean(u?.emailVerified));
       setAuthReady(true);
     });
     return unsub;
   }, []);
+
+  const handleRefreshUser = useCallback(async () => {
+    if (!auth.currentUser) return;
+    await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true);
+    setEmailVerifiedFlag(Boolean(auth.currentUser.emailVerified));
+    if (auth.currentUser.emailVerified) {
+      showToast('Email verified! Owner Studio unlocked.');
+    }
+  }, [showToast]);
 
   // Fetch global template branding settings
   useEffect(() => {
@@ -412,24 +433,7 @@ function SelahApp() {
       await signInWithPopup(auth, googleProvider);
       showToast('Signed in successfully.');
     } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      const isWebView =
-        typeof window !== 'undefined' &&
-        (window.location.hostname === 'localhost' && /Android/i.test(navigator.userAgent));
-      if (
-        isWebView ||
-        code === 'auth/network-request-failed' ||
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment' ||
-        code === 'auth/unauthorized-domain'
-      ) {
-        setAuthError(
-          'Google Sign-In popups are blocked inside the standalone Android APK. Everything offline (sessions, Daily Examen, journal, quotes, bookmarks) works right here without signing in. Use Chrome on your phone to sign in and upload content in Owner Studio.',
-        );
-      } else {
-        const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
-        setAuthError(msg);
-      }
+      setAuthError(friendlyAuthError(err));
     }
   };
 
@@ -780,6 +784,7 @@ function SelahApp() {
           fileName: item.fileName || '',
           fileSizeBytes: item.fileSizeBytes || 0,
           mimeType: item.mimeType || '',
+          chunkCount: item.chunkCount || 0,
           cues: item.cues || [],
           ambientPreset: item.ambientPreset || 'none',
           published: item.published,
@@ -799,8 +804,12 @@ function SelahApp() {
     if (!user || !isOwner) return;
     try {
       await deleteDoc(doc(db, 'content', item.id));
-      // Best-effort cleanup of uploaded local media file
-      if (item.mediaUrl?.startsWith('/api/media/')) {
+      // Best-effort cleanup of uploaded media file (Firestore chunks, Firebase Storage, or legacy server)
+      if (isFirestoreMediaUrl(item.mediaUrl)) {
+        void deleteFirestoreMedia(item.mediaUrl);
+      } else if (item.mediaUrl?.includes('firebasestorage.googleapis.com')) {
+        void deleteObject(storageRef(storage, item.mediaUrl)).catch(() => undefined);
+      } else if (item.mediaUrl?.startsWith('/api/media/')) {
         const token = await user.getIdToken();
         const serverFile = item.mediaUrl.replace('/api/media/', '');
         void fetch(`/api/media/${encodeURIComponent(serverFile)}`, {
@@ -1558,7 +1567,22 @@ function SelahApp() {
                               {saved ? 'Saved offline' : 'Save offline'}
                             </button>
                             <div className="flex items-center gap-2">
-                              {item.downloadUrl && isValidSafeHref(item.downloadUrl) && (
+                              {isFirestoreMediaUrl(item.downloadUrl) ? (
+                                <button
+                                  onClick={() => {
+                                    if (!item.downloadUrl) return;
+                                    showToast('Preparing download...');
+                                    void loadFirestoreMediaBlob(item.downloadUrl, item.mimeType)
+                                      .then(({ blob }) => triggerBlobDownload(blob, item.fileName || item.title))
+                                      .catch(() => showToast('Could not download file.'));
+                                  }}
+                                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[var(--accent)]"
+                                  title="Download file"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                  File
+                                </button>
+                              ) : item.downloadUrl && isValidSafeHref(item.downloadUrl) ? (
                                 <a
                                   href={resolveMediaUrl(item.downloadUrl, prefs.backendBaseUrl)}
                                   download={item.fileName || undefined}
@@ -1568,7 +1592,7 @@ function SelahApp() {
                                   <Download className="h-3.5 w-3.5" />
                                   File
                                 </a>
-                              )}
+                              ) : null}
                               <button
                                 onClick={() => void handleToggleBookmark(item)}
                                 className="p-1 text-slate-500 hover:text-[var(--accent)]"
@@ -1744,7 +1768,7 @@ function SelahApp() {
                   <div className="rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center text-sm text-slate-500">
                     {user
                       ? 'No bookmarks yet. Tap the bookmark icon on any session to save it here.'
-                      : 'Sign in with Google from Settings to sync your bookmarks across devices.'}
+                      : 'Sign in from Settings to sync your bookmarks across devices.'}
                   </div>
                 )
               )}
@@ -1764,8 +1788,12 @@ function SelahApp() {
                 isSignedIn={Boolean(user)}
                 isOwner={isOwner}
                 userEmail={user?.email}
+                emailVerified={emailVerifiedFlag || Boolean(user?.emailVerified)}
                 ownerEmail={OWNER_EMAIL}
                 onSignIn={() => void handleSignIn()}
+                onSignOut={() => void handleSignOut()}
+                onRefreshUser={handleRefreshUser}
+                onAuthNotice={(msg) => showToast(msg)}
                 items={contentItems}
                 appSettings={appSettings}
                 onSaveItem={handleSaveContentItem}

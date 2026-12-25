@@ -23,6 +23,7 @@ import type {
 } from '../types';
 import { AMBIENT_PRESETS, COLOR_THEMES, formatBytes } from '../types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { AuthPanel } from './AuthPanel';
 
 interface SettingsViewProps {
   prefs: UserPreferences;
@@ -74,32 +75,33 @@ export function SettingsView({
       </div>
 
       {/* Account Card */}
-      <section className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="font-display text-base font-semibold">
-            {isSignedIn ? userName || userEmail || 'Signed in' : 'Sync Across Devices'}
-          </h2>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            {isSignedIn
-              ? `${userEmail || ''}${isOwner ? ' · App Owner' : ' · Listener Account'}`
-              : 'Your settings, Examen notes, saved quotes, and built-in offline sessions work without signing in. Sign in to sync with the cloud.'}
-          </p>
+      <section className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h2 className="font-display text-base font-semibold">
+              {isSignedIn ? userName || userEmail || 'Signed in' : 'Sign In & Cloud Sync'}
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              {isSignedIn
+                ? `${userEmail || ''}${isOwner ? ' · App Owner' : ' · Listener Account'}`
+                : 'Sign in with Email & Password directly inside this app — works on both Android APK and web.'}
+            </p>
+          </div>
+          {isSignedIn && (
+            <button
+              onClick={onSignOut}
+              className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-4 py-2 text-xs font-medium transition-colors self-start sm:self-center"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          )}
         </div>
-        {isSignedIn ? (
-          <button
-            onClick={onSignOut}
-            className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-4 py-2 text-xs font-medium transition-colors self-start sm:self-center"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Sign Out
-          </button>
-        ) : (
-          <button
-            onClick={onSignIn}
-            className="rounded-full bg-[var(--accent)] px-5 py-2.5 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] transition-colors self-start sm:self-center"
-          >
-            Sign in with Google
-          </button>
+        {!isSignedIn && (
+          <AuthPanel
+            onGoogleSignIn={onSignIn}
+            compact
+          />
         )}
       </section>
 

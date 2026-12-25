@@ -61,7 +61,7 @@ service cloud.firestore {
     }
 
     function isValidTheme(theme) {
-      return theme in ['blue', 'olive', 'amber', 'plum', 'rose'];
+      return theme in ['blue', 'olive', 'teal', 'amber', 'plum', 'rose'];
     }
 
     function isValidSafeUrl(url, maxLen) {
@@ -70,7 +70,16 @@ service cloud.firestore {
         url.matches('^https://.*') ||
         url.matches('^http://.*') ||
         url.matches('^/api/.*') ||
-        url.matches('^/src/assets/.*')
+        url.matches('^/src/assets/.*') ||
+        url.matches('^firestore://.*')
+      );
+    }
+
+    function isValidCoverUrl(url) {
+      return isValidSafeUrl(url, 500) || (
+        url is string &&
+        url.size() <= 200000 &&
+        url.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')
       );
     }
 
@@ -84,7 +93,7 @@ service cloud.firestore {
         'id', 'title', 'subtitle', 'category', 'publishDate', 'speaker',
         'scriptureRef', 'summary', 'durationSec', 'mediaType', 'mediaUrl',
         'downloadUrl', 'coverImageUrl', 'fileName', 'fileSizeBytes', 'mimeType',
-        'cues', 'ambientPreset', 'published', 'featured', 'createdBy',
+        'chunkCount', 'cues', 'ambientPreset', 'published', 'featured', 'createdBy',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.id)
@@ -99,10 +108,11 @@ service cloud.firestore {
       && isValidMediaType(data.mediaType)
       && (!('mediaUrl' in data) || isValidSafeUrl(data.mediaUrl, 500))
       && (!('downloadUrl' in data) || isValidSafeUrl(data.downloadUrl, 500))
-      && (!('coverImageUrl' in data) || isValidSafeUrl(data.coverImageUrl, 500))
+      && (!('coverImageUrl' in data) || isValidCoverUrl(data.coverImageUrl))
       && isValidOptionalString(data, 'fileName', 200)
       && isValidOptionalNumber(data, 'fileSizeBytes', 0, 524288000)
       && isValidOptionalString(data, 'mimeType', 120)
+      && isValidOptionalNumber(data, 'chunkCount', 0, 200)
       && (!('cues' in data) || (data.cues is list && data.cues.size() <= 200 && (data.cues.size() == 0 || data.cues[0] is map)))
       && (!('ambientPreset' in data) || isValidAmbient(data.ambientPreset))
       && data.published is bool
@@ -235,10 +245,37 @@ service cloud.firestore {
           'title', 'subtitle', 'category', 'publishDate', 'speaker',
           'scriptureRef', 'summary', 'durationSec', 'mediaType', 'mediaUrl',
           'downloadUrl', 'coverImageUrl', 'fileName', 'fileSizeBytes', 'mimeType',
-          'cues', 'ambientPreset', 'published', 'featured', 'updatedAt'
+          'chunkCount', 'cues', 'ambientPreset', 'published', 'featured', 'updatedAt'
         ]);
 
       allow delete: if isOwner() && isValidId(contentId);
+    }
+
+    // ---------- Free Chunked Media Storage (No Blaze/Storage billing needed) ----------
+    match /mediaFiles/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if false;
+      allow create, update: if isOwner()
+        && isValidId(mediaId)
+        && incoming().keys().hasAll(['mediaId', 'fileName', 'mimeType', 'sizeBytes', 'chunkCount', 'createdAt'])
+        && incoming().keys().hasOnly(['mediaId', 'fileName', 'mimeType', 'sizeBytes', 'chunkCount', 'createdAt'])
+        && incoming().mediaId == mediaId
+        && incoming().fileName is string && incoming().fileName.size() <= 200
+        && incoming().mimeType is string && incoming().mimeType.size() <= 120
+        && incoming().sizeBytes is number && incoming().sizeBytes >= 0 && incoming().sizeBytes <= 25000000
+        && incoming().chunkCount is number && incoming().chunkCount >= 1 && incoming().chunkCount <= 60;
+      allow delete: if isOwner() && isValidId(mediaId);
+
+      match /chunks/{chunkId} {
+        allow get, list: if isValidId(mediaId);
+        allow create, update: if isOwner()
+          && isValidId(mediaId)
+          && incoming().keys().hasAll(['index', 'data'])
+          && incoming().keys().hasOnly(['index', 'data'])
+          && incoming().index is number && incoming().index >= 0 && incoming().index < 60
+          && incoming().data is string && incoming().data.size() <= 900000;
+        allow delete: if isOwner() && isValidId(mediaId);
+      }
     }
 
     // ---------- Global App Template Settings ----------

@@ -1,4 +1,11 @@
 import type { ContentItem } from '../types';
+import {
+  clearAllCachedBlobs,
+  extractMediaId,
+  isFirestoreMediaUrl,
+  loadFirestoreMediaBlob,
+  removeCachedBlob,
+} from './firestoreMedia';
 
 const OFFLINE_CACHE_NAME = 'selah-offline-media-v1';
 const OFFLINE_INDEX_KEY = 'selah_offline_items_v1';
@@ -33,7 +40,15 @@ export async function saveItemOffline(item: ContentItem): Promise<OfflineRecord>
   let cachedMediaUrl: string | undefined;
   let sizeBytes = item.fileSizeBytes || 0;
 
-  if (item.mediaUrl && 'caches' in window && (item.mediaUrl.startsWith('/') || item.mediaUrl.startsWith(window.location.origin))) {
+  if (item.mediaUrl && isFirestoreMediaUrl(item.mediaUrl)) {
+    try {
+      const res = await loadFirestoreMediaBlob(item.mediaUrl, item.mimeType);
+      sizeBytes = res.sizeBytes || sizeBytes;
+      cachedMediaUrl = item.mediaUrl;
+    } catch (err) {
+      console.warn('Could not cache Firestore media offline, saving synced text offline:', err);
+    }
+  } else if (item.mediaUrl && 'caches' in window && (item.mediaUrl.startsWith('/') || item.mediaUrl.startsWith(window.location.origin))) {
     try {
       const cache = await caches.open(OFFLINE_CACHE_NAME);
       const response = await fetch(item.mediaUrl);
@@ -69,7 +84,9 @@ export async function saveItemOffline(item: ContentItem): Promise<OfflineRecord>
 export async function removeItemOffline(contentId: string): Promise<void> {
   const records = getOfflineRecords();
   const target = records.find((r) => r.item.id === contentId);
-  if (target?.cachedMediaUrl && 'caches' in window) {
+  if (target?.cachedMediaUrl && isFirestoreMediaUrl(target.cachedMediaUrl)) {
+    await removeCachedBlob(extractMediaId(target.cachedMediaUrl));
+  } else if (target?.cachedMediaUrl && 'caches' in window) {
     try {
       const cache = await caches.open(OFFLINE_CACHE_NAME);
       await cache.delete(target.cachedMediaUrl);
@@ -81,6 +98,7 @@ export async function removeItemOffline(contentId: string): Promise<void> {
 }
 
 export async function clearAllOfflineData(): Promise<void> {
+  await clearAllCachedBlobs();
   if ('caches' in window) {
     await caches.delete(OFFLINE_CACHE_NAME);
   }

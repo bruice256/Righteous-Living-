@@ -43,15 +43,30 @@ import {
   importSubtitleFileContent,
   parsePlainTextToCues,
 } from '../lib/transcriptParser';
-import { auth } from '../lib/firebase';
+import {
+  auth,
+  isOwnerAddress,
+  resendVerificationEmail,
+} from '../lib/firebase';
+import {
+  compressCoverImageToDataUrl,
+  isFirestoreMediaUrl,
+  loadFirestoreMediaBlob,
+  uploadMediaToFirestore,
+} from '../lib/firestoreMedia';
+import { AuthPanel } from './AuthPanel';
 import { SafeImage } from './SafeImage';
 
 interface OwnerStudioViewProps {
   isSignedIn: boolean;
   isOwner: boolean;
   userEmail?: string | null;
+  emailVerified?: boolean;
   ownerEmail: string;
   onSignIn: () => void;
+  onSignOut?: () => void;
+  onRefreshUser?: () => Promise<void>;
+  onAuthNotice?: (msg: string) => void;
   items: ContentItem[];
   appSettings: AppSettings;
   onSaveItem: (item: Omit<ContentItem, 'createdAt' | 'updatedAt'>, isNew: boolean) => Promise<void>;
@@ -99,8 +114,12 @@ export function OwnerStudioView({
   isSignedIn,
   isOwner,
   userEmail,
+  emailVerified,
   ownerEmail,
   onSignIn,
+  onSignOut,
+  onRefreshUser,
+  onAuthNotice,
   items,
   appSettings,
   onSaveItem,
@@ -117,11 +136,14 @@ export function OwnerStudioView({
   );
   const [rawTextPaste, setRawTextPaste] = useState('');
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadingCover, setUploadingCover] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState('');
   const [seeding, setSeeding] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyMsg, setVerifyMsg] = useState('');
 
   // Live Tap-to-Sync Studio preview state
   const syncAudioRef = useRef<HTMLMediaElement | null>(null);
@@ -129,6 +151,34 @@ export function OwnerStudioView({
   const [syncTime, setSyncTime] = useState(0);
   const [tapIndex, setTapIndex] = useState(0);
   const [tapActive, setTapActive] = useState(false);
+  const [syncPreviewUrl, setSyncPreviewUrl] = useState('');
+
+  // Resolve firestore:// preview URL for Tap-to-Sync audio/video inside Owner Studio
+  useEffect(() => {
+    let active = true;
+    let objectUrl = '';
+    if (!draft.mediaUrl) {
+      setSyncPreviewUrl('');
+      return;
+    }
+    if (isFirestoreMediaUrl(draft.mediaUrl)) {
+      void loadFirestoreMediaBlob(draft.mediaUrl, draft.mimeType)
+        .then(({ blob }) => {
+          if (!active) return;
+          objectUrl = URL.createObjectURL(blob);
+          setSyncPreviewUrl(objectUrl);
+        })
+        .catch(() => {
+          if (active) setSyncPreviewUrl('');
+        });
+    } else {
+      setSyncPreviewUrl(draft.mediaUrl);
+    }
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [draft.mediaUrl, draft.mimeType]);
 
   // Branding draft
   const [brandDraft, setBrandDraft] = useState<AppSettings>(appSettings);
@@ -153,20 +203,80 @@ export function OwnerStudioView({
 
   if (!isSignedIn) {
     return (
-      <div className="max-w-lg mx-auto py-16 px-4 text-center">
-        <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
+      <div className="max-w-md mx-auto py-8 sm:py-14 px-2 space-y-6">
+        <div className="text-center">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
+            <Lock className="h-7 w-7" />
+          </div>
+          <h1 className="font-display text-2xl font-semibold">Owner Content Studio</h1>
+          <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+            Sign in directly inside this app to upload audio, video, PDFs, and align text with audio.
+          </p>
+        </div>
+        <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-5 sm:p-6">
+          <AuthPanel
+            defaultEmail={ownerEmail}
+            onGoogleSignIn={onSignIn}
+            onSuccess={(msg) => onAuthNotice?.(msg)}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (!isOwner && isOwnerAddress(userEmail) && !emailVerified) {
+    return (
+      <div className="max-w-md mx-auto py-12 px-4 text-center space-y-4">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300">
           <Lock className="h-7 w-7" />
         </div>
-        <h1 className="font-display text-2xl font-semibold">Owner Content Studio</h1>
-        <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-          Sign in with your verified owner Google account to upload audio, video, PDF resources, and align text word-for-word with audio.
+        <h1 className="font-display text-2xl font-semibold">Verify Your Owner Email</h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          We sent a verification link to <strong>{userEmail}</strong>. Open Gmail, tap the link once, then come back and tap <strong>I&apos;ve Verified</strong> to unlock Owner Studio permanently.
         </p>
-        <button
-          onClick={onSignIn}
-          className="mt-6 rounded-full bg-[var(--accent)] px-6 py-3 text-sm font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] transition-colors"
-        >
-          Sign in with Google
-        </button>
+        {verifyMsg && (
+          <p className="text-xs text-[var(--accent)] font-medium">{verifyMsg}</p>
+        )}
+        <div className="flex flex-col gap-2.5 pt-2">
+          <button
+            onClick={async () => {
+              setVerifyBusy(true);
+              setVerifyMsg('');
+              try {
+                await onRefreshUser?.();
+                setVerifyMsg('Checked! If you tapped the link already, Studio will unlock automatically.');
+              } finally {
+                setVerifyBusy(false);
+              }
+            }}
+            disabled={verifyBusy}
+            className="w-full rounded-full bg-[var(--accent)] px-6 py-2.5 text-sm font-medium text-[var(--accent-fg)] disabled:opacity-50"
+          >
+            {verifyBusy ? 'Checking...' : "I've Verified — Unlock Studio"}
+          </button>
+          <button
+            onClick={async () => {
+              setVerifyBusy(true);
+              try {
+                await resendVerificationEmail();
+                setVerifyMsg('Verification email re-sent! Check your inbox and spam folder.');
+              } catch {
+                setVerifyMsg('Please wait a minute before resending.');
+              } finally {
+                setVerifyBusy(false);
+              }
+            }}
+            disabled={verifyBusy}
+            className="w-full rounded-full bg-slate-100 dark:bg-slate-800 px-6 py-2.5 text-sm font-medium"
+          >
+            Resend Verification Email
+          </button>
+          {onSignOut && (
+            <button onClick={onSignOut} className="text-xs text-slate-500 hover:underline pt-1">
+              Sign out
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -181,6 +291,14 @@ export function OwnerStudioView({
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
           You are signed in as <strong>{userEmail}</strong>. Content uploads and template branding are locked to the app owner (<strong>{ownerEmail}</strong>).
         </p>
+        {onSignOut && (
+          <button
+            onClick={onSignOut}
+            className="mt-5 rounded-full bg-slate-100 dark:bg-slate-800 px-5 py-2 text-xs font-medium hover:bg-slate-200 dark:hover:bg-slate-700"
+          >
+            Sign out
+          </button>
+        )}
       </div>
     );
   }
@@ -235,44 +353,13 @@ export function OwnerStudioView({
     setStudioTab('editor');
   };
 
-  const uploadFileToServer = async (file: File): Promise<{
-    fileName: string;
-    originalName: string;
-    mimeType: string;
-    sizeBytes: number;
-    mediaUrl: string;
-    downloadUrl: string;
-  }> => {
-    const token = await auth.currentUser?.getIdToken();
-    if (!token) throw new Error('Please sign in again to upload.');
-    const form = new FormData();
-    form.append('file', file);
-    const res = await fetch('/api/upload', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      body: form,
-    });
-    const data = (await res.json()) as {
-      error?: string;
-      fileName: string;
-      originalName: string;
-      mimeType: string;
-      sizeBytes: number;
-      mediaUrl: string;
-      downloadUrl: string;
-    };
-    if (!res.ok) {
-      throw new Error(data.error || 'File upload failed.');
-    }
-    return data;
-  };
-
   const handleMediaFileSelected = async (file: File | undefined) => {
     if (!file) return;
     setUploadError('');
     setUploadingMedia(true);
+    setUploadProgress(0);
     try {
-      const uploaded = await uploadFileToServer(file);
+      const uploaded = await uploadMediaToFirestore(file, (pct) => setUploadProgress(pct));
       let detectedType: MediaType = draft.mediaType;
       if (uploaded.mimeType.startsWith('audio/')) detectedType = 'audio';
       else if (uploaded.mimeType.startsWith('video/')) detectedType = 'video';
@@ -302,15 +389,17 @@ export function OwnerStudioView({
         mediaType: detectedType,
         mediaUrl: uploaded.mediaUrl,
         downloadUrl: uploaded.downloadUrl,
-        fileName: uploaded.originalName,
+        fileName: uploaded.fileName,
         fileSizeBytes: uploaded.sizeBytes,
         mimeType: uploaded.mimeType,
+        chunkCount: uploaded.chunkCount,
         durationSec: detectedDuration || prev.durationSec,
       }));
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
       setUploadingMedia(false);
+      setUploadProgress(null);
     }
   };
 
@@ -319,8 +408,8 @@ export function OwnerStudioView({
     setUploadError('');
     setUploadingCover(true);
     try {
-      const uploaded = await uploadFileToServer(file);
-      setDraft((prev) => ({ ...prev, coverImageUrl: uploaded.mediaUrl }));
+      const dataUrl = await compressCoverImageToDataUrl(file);
+      setDraft((prev) => ({ ...prev, coverImageUrl: dataUrl }));
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Cover upload failed.');
     } finally {
@@ -890,16 +979,28 @@ export function OwnerStudioView({
               <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
                 <h3 className="font-display text-base font-semibold">Upload Media File</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Audio (MP3, WAV, M4A, OGG), Video (MP4, WebM), or Resource (PDF, EPUB, TXT) up to 50 MB.
+                  Audio (MP3, WAV, M4A, OGG), Video (MP4, WebM), or Resource (PDF, EPUB, TXT) up to 20 MB — 100% free cloud upload, plays directly in every Android APK.
                 </p>
 
                 <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-[var(--accent)] px-4 py-6 text-center cursor-pointer transition-colors">
                   <Upload className="h-6 w-6 text-[var(--accent)] mb-2" />
                   <span className="text-sm font-medium">
-                    {uploadingMedia ? 'Uploading file...' : draft.mediaUrl ? 'Replace uploaded file' : 'Choose audio, video, or resource file'}
+                    {uploadingMedia
+                      ? `Uploading to cloud${uploadProgress !== null ? ` (${uploadProgress}%)` : '...'}`
+                      : draft.mediaUrl
+                        ? 'Replace uploaded file'
+                        : 'Choose audio, video, or resource file'}
                   </span>
+                  {uploadingMedia && uploadProgress !== null && (
+                    <span className="mt-2 h-1.5 w-full max-w-[200px] rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                      <span
+                        className="block h-full bg-[var(--accent)] transition-all duration-150"
+                        style={{ width: `${uploadProgress}%` }}
+                      />
+                    </span>
+                  )}
                   <span className="mt-1 text-xs text-slate-500">
-                    {draft.fileName ? `${draft.fileName}${draft.fileSizeBytes ? ` (${formatBytes(draft.fileSizeBytes)})` : ''}` : 'Tap to browse device'}
+                    {draft.fileName ? `${draft.fileName}${draft.fileSizeBytes ? ` (${formatBytes(draft.fileSizeBytes)})` : ''}` : 'Uploads directly to cloud — plays on every Android APK'}
                   </span>
                   <input
                     type="file"
@@ -1020,14 +1121,14 @@ export function OwnerStudioView({
                 </div>
 
                 {/* Live Audio Preview for Tap-to-Sync */}
-                {draft.mediaUrl && (draft.mediaType === 'audio' || draft.mediaType === 'video') && (
+                {syncPreviewUrl && (draft.mediaType === 'audio' || draft.mediaType === 'video') && (
                   <div className="rounded-2xl bg-[var(--surface-tint)] p-4 space-y-3">
                     {draft.mediaType === 'video' ? (
                       <video
                         ref={(el) => {
                           syncAudioRef.current = el;
                         }}
-                        src={draft.mediaUrl}
+                        src={syncPreviewUrl}
                         controls
                         onTimeUpdate={(e) => setSyncTime((e.target as HTMLVideoElement).currentTime)}
                         onPlay={() => setSyncPlaying(true)}
@@ -1039,7 +1140,7 @@ export function OwnerStudioView({
                         ref={(el) => {
                           syncAudioRef.current = el;
                         }}
-                        src={draft.mediaUrl}
+                        src={syncPreviewUrl}
                         controls
                         onTimeUpdate={(e) => setSyncTime((e.target as HTMLAudioElement).currentTime)}
                         onPlay={() => setSyncPlaying(true)}

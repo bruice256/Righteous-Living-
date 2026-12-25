@@ -55,6 +55,11 @@ import {
   triggerTextDownload,
 } from '../lib/transcriptParser';
 import { ambientEngine } from '../lib/ambientAudio';
+import {
+  isFirestoreMediaUrl,
+  loadFirestoreMediaBlob,
+  triggerBlobDownload,
+} from '../lib/firestoreMedia';
 import { SafeImage } from './SafeImage';
 
 interface SessionPlayerModalProps {
@@ -127,19 +132,60 @@ export function SessionPlayerModal({
   const lastSpokenCueRef = useRef(-1);
 
   const cues = useMemo(() => item.cues || [], [item.cues]);
-  const resolvedMediaUrl = useMemo(
-    () => resolveMediaUrl(item.mediaUrl, prefs.backendBaseUrl),
-    [item.mediaUrl, prefs.backendBaseUrl],
+  const isChunkedMedia = isFirestoreMediaUrl(item.mediaUrl);
+  const [chunkBlobUrl, setChunkBlobUrl] = useState('');
+  const [chunkBlob, setChunkBlob] = useState<Blob | null>(null);
+  const [chunkLoadingPct, setChunkLoadingPct] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let createdUrl = '';
+    setChunkBlob(null);
+    setChunkBlobUrl('');
+    setChunkLoadingPct(null);
+    if (!isChunkedMedia || !item.mediaUrl) return;
+    setChunkLoadingPct(0);
+    void loadFirestoreMediaBlob(item.mediaUrl, item.mimeType, (pct) => {
+      if (active) setChunkLoadingPct(pct);
+    })
+      .then(({ blob }) => {
+        if (!active) return;
+        createdUrl = URL.createObjectURL(blob);
+        setChunkBlob(blob);
+        setChunkBlobUrl(createdUrl);
+        setChunkLoadingPct(null);
+      })
+      .catch(() => {
+        if (active) {
+          setChunkLoadingPct(null);
+          setMediaError('Could not load this session audio. Check your internet connection.');
+        }
+      });
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [isChunkedMedia, item.mediaUrl, item.mimeType]);
+
+  const resolvedMediaUrl = useMemo(() => {
+    if (isChunkedMedia) return chunkBlobUrl;
+    return resolveMediaUrl(item.mediaUrl, prefs.backendBaseUrl);
+  }, [isChunkedMedia, chunkBlobUrl, item.mediaUrl, prefs.backendBaseUrl]);
+
+  const resolvedDownloadUrl = useMemo(() => {
+    if (isChunkedMedia) return chunkBlobUrl;
+    return resolveMediaUrl(item.downloadUrl, prefs.backendBaseUrl);
+  }, [isChunkedMedia, chunkBlobUrl, item.downloadUrl, prefs.backendBaseUrl]);
+
+  const hasRealMedia = Boolean(
+    isChunkedMedia
+      ? chunkBlobUrl
+      : resolvedMediaUrl && isValidSafeHref(resolvedMediaUrl),
   );
-  const resolvedDownloadUrl = useMemo(
-    () => resolveMediaUrl(item.downloadUrl, prefs.backendBaseUrl),
-    [item.downloadUrl, prefs.backendBaseUrl],
-  );
-  const hasRealMedia = Boolean(resolvedMediaUrl && isValidSafeHref(resolvedMediaUrl));
   const isVideo = item.mediaType === 'video' && hasRealMedia;
   const isAudio = item.mediaType === 'audio' && hasRealMedia;
   const isDocument = item.mediaType === 'document';
-  const isTemplatePreview = !hasRealMedia && !isDocument && cues.length > 0;
+  const isTemplatePreview = !hasRealMedia && !isChunkedMedia && !isDocument && cues.length > 0;
 
   const estimatedDuration = useMemo(() => {
     if (item.durationSec > 0) return item.durationSec;
@@ -625,7 +671,23 @@ export function SessionPlayerModal({
                         {isSavedOffline ? 'Saved Offline' : 'Save Offline'}
                       </button>
 
-                      {resolvedDownloadUrl && isValidSafeHref(resolvedDownloadUrl) && (
+                      {isChunkedMedia && chunkLoadingPct !== null && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] px-3.5 py-2 text-xs font-medium whitespace-nowrap shrink-0 tabular-nums">
+                          Loading audio {chunkLoadingPct}%
+                        </span>
+                      )}
+
+                      {isChunkedMedia && chunkBlob && (
+                        <button
+                          onClick={() => triggerBlobDownload(chunkBlob, item.fileName || `${item.title}.mp3`)}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Download{item.fileSizeBytes ? ` (${formatBytes(item.fileSizeBytes)})` : ''}
+                        </button>
+                      )}
+
+                      {!isChunkedMedia && resolvedDownloadUrl && isValidSafeHref(resolvedDownloadUrl) && (
                         <a
                           href={resolvedDownloadUrl}
                           download={item.fileName || undefined}

@@ -42,6 +42,7 @@ export interface ContentItem {
   fileName?: string;
   fileSizeBytes?: number;
   mimeType?: string;
+  chunkCount?: number;
   cues?: TranscriptCue[];
   ambientPreset?: AmbientPreset;
   published: boolean;

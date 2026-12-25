@@ -1,0 +1,1235 @@
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  Play,
+  Pause,
+  RotateCcw,
+  RotateCw,
+  ChevronDown,
+  Bookmark,
+  BookmarkCheck,
+  Download,
+  CheckCircle2,
+  Volume2,
+  VolumeX,
+  Timer,
+  Repeat,
+  FileDown,
+  PenLine,
+  Wind,
+  X,
+  AlignCenter,
+  WifiOff,
+  ExternalLink,
+  SkipBack,
+  SkipForward,
+  Mic,
+  Maximize2,
+  Minimize2,
+  Quote,
+  Copy,
+  ListMusic,
+  Check,
+} from 'lucide-react';
+import type {
+  AmbientPreset,
+  ContentItem,
+  JournalMood,
+  SavedQuote,
+  UserPreferences,
+} from '../types';
+import {
+  AMBIENT_PRESETS,
+  CATEGORY_MAP,
+  formatBytes,
+  formatDisplayDate,
+  formatTime,
+  isValidSafeHref,
+  resolveMediaUrl,
+} from '../types';
+import {
+  exportCuesToLrc,
+  exportCuesToSrt,
+  exportCuesToTxt,
+  findActiveCueIndex,
+  triggerTextDownload,
+} from '../lib/transcriptParser';
+import { ambientEngine } from '../lib/ambientAudio';
+import { SafeImage } from './SafeImage';
+
+interface SessionPlayerModalProps {
+  item: ContentItem;
+  queueItems: ContentItem[];
+  onSelectQueueItem: (item: ContentItem) => void;
+  isOpen: boolean;
+  onMinimize: () => void;
+  onClose: () => void;
+  prefs: UserPreferences;
+  onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
+  isBookmarked: boolean;
+  onToggleBookmark: (item: ContentItem) => void;
+  isSavedOffline: boolean;
+  onToggleOffline: (item: ContentItem) => void;
+  isCompleted: boolean;
+  initialPositionSec: number;
+  onSaveProgress: (item: ContentItem, positionSec: number, durationSec: number, completed: boolean) => void;
+  onSaveJournal: (item: ContentItem, note: string, mood: JournalMood) => Promise<void>;
+  onSaveQuote: (quote: Omit<SavedQuote, 'id' | 'savedAt'>) => void;
+  onNext?: () => void;
+  onPrev?: () => void;
+  isSignedIn: boolean;
+  onRequestSignIn: () => void;
+  onPlaybackMeta?: (state: { isPlaying: boolean; currentTime: number; duration: number }) => void;
+  externalToggleSignal?: number;
+}
+
+const SPEEDS = [0.75, 0.9, 1, 1.25, 1.5, 2];
+const SLEEP_OPTIONS = [
+  { label: 'Off', value: 0 },
+  { label: '5 min', value: 5 },
+  { label: '10 min', value: 10 },
+  { label: '15 min', value: 15 },
+  { label: '30 min', value: 30 },
+  { label: 'End of session', value: -1 },
+];
+
+export function SessionPlayerModal({
+  item,
+  queueItems,
+  onSelectQueueItem,
+  isOpen,
+  onMinimize,
+  onClose,
+  prefs,
+  onUpdatePrefs,
+  isBookmarked,
+  onToggleBookmark,
+  isSavedOffline,
+  onToggleOffline,
+  isCompleted,
+  initialPositionSec,
+  onSaveProgress,
+  onSaveJournal,
+  onSaveQuote,
+  onNext,
+  onPrev,
+  isSignedIn,
+  onRequestSignIn,
+  onPlaybackMeta,
+  externalToggleSignal = 0,
+}: SessionPlayerModalProps) {
+  const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const cueRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
+  const autoScrollLockRef = useRef(false);
+  const lastSavedRef = useRef(0);
+  const synthTimerRef = useRef<number | null>(null);
+  const lastSpokenCueRef = useRef(-1);
+
+  const cues = useMemo(() => item.cues || [], [item.cues]);
+  const resolvedMediaUrl = useMemo(
+    () => resolveMediaUrl(item.mediaUrl, prefs.backendBaseUrl),
+    [item.mediaUrl, prefs.backendBaseUrl],
+  );
+  const resolvedDownloadUrl = useMemo(
+    () => resolveMediaUrl(item.downloadUrl, prefs.backendBaseUrl),
+    [item.downloadUrl, prefs.backendBaseUrl],
+  );
+  const hasRealMedia = Boolean(resolvedMediaUrl && isValidSafeHref(resolvedMediaUrl));
+  const isVideo = item.mediaType === 'video' && hasRealMedia;
+  const isAudio = item.mediaType === 'audio' && hasRealMedia;
+  const isDocument = item.mediaType === 'document';
+  const isTemplatePreview = !hasRealMedia && !isDocument && cues.length > 0;
+
+  const estimatedDuration = useMemo(() => {
+    if (item.durationSec > 0) return item.durationSec;
+    if (cues.length > 0) return cues[cues.length - 1].endSec;
+    return 0;
+  }, [item.durationSec, cues]);
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(Math.min(initialPositionSec, estimatedDuration || initialPositionSec));
+  const [duration, setDuration] = useState(estimatedDuration);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [isMuted, setIsMuted] = useState(false);
+  const [loop, setLoop] = useState(false);
+  const [followScroll, setFollowScroll] = useState(prefs.autoScroll);
+  const [focusMode, setFocusMode] = useState(false);
+  const [sleepMinutes, setSleepMinutes] = useState(0);
+  const [sleepEndsAt, setSleepEndsAt] = useState<number | null>(null);
+  const [activeAmbient, setActiveAmbient] = useState<AmbientPreset>(item.ambientPreset || prefs.ambientPreset || 'none');
+  const [useSpeechPreview, setUseSpeechPreview] = useState(false);
+  const [panel, setPanel] = useState<'none' | 'ambient' | 'sleep' | 'export' | 'journal' | 'queue'>('none');
+  const [journalNote, setJournalNote] = useState('');
+  const [journalMood, setJournalMood] = useState<JournalMood>('peaceful');
+  const [journalSaving, setJournalSaving] = useState(false);
+  const [journalSavedBanner, setJournalSavedBanner] = useState(false);
+  const [copiedCueId, setCopiedCueId] = useState<string | null>(null);
+  const [savedCueId, setSavedCueId] = useState<string | null>(null);
+  const [mediaError, setMediaError] = useState('');
+
+  useEffect(() => {
+    setIsPlaying(false);
+    setMediaError('');
+    const startPos = isCompleted ? 0 : Math.min(initialPositionSec, Math.max(0, estimatedDuration - 2));
+    setCurrentTime(startPos);
+    setDuration(estimatedDuration);
+    setActiveAmbient(item.ambientPreset && item.ambientPreset !== 'none' ? item.ambientPreset : prefs.ambientPreset);
+    lastSpokenCueRef.current = -1;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    ambientEngine.stop();
+  }, [item.id]);
+
+  useEffect(() => {
+    if (mediaRef.current) {
+      mediaRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate]);
+
+  useEffect(() => {
+    if (isPlaying && activeAmbient !== 'none' && !isMuted && !isVideo) {
+      ambientEngine.start(activeAmbient, prefs.ambientVolume);
+    } else {
+      ambientEngine.stop();
+    }
+  }, [isPlaying, activeAmbient, prefs.ambientVolume, isMuted, isVideo]);
+
+  useEffect(() => {
+    return () => {
+      ambientEngine.stop();
+      if (synthTimerRef.current) window.clearInterval(synthTimerRef.current);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (sleepMinutes <= 0) {
+      setSleepEndsAt(null);
+      return;
+    }
+    const endAt = Date.now() + sleepMinutes * 60 * 1000;
+    setSleepEndsAt(endAt);
+    const id = window.setInterval(() => {
+      if (Date.now() >= endAt) {
+        setIsPlaying(false);
+        mediaRef.current?.pause();
+        ambientEngine.stop();
+        setSleepMinutes(0);
+        setSleepEndsAt(null);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepMinutes]);
+
+  useEffect(() => {
+    onPlaybackMeta?.({ isPlaying, currentTime, duration });
+  }, [isPlaying, currentTime, duration, onPlaybackMeta]);
+
+  const speakCue = useCallback((idx: number) => {
+    if (!useSpeechPreview || !isTemplatePreview || idx < 0 || idx >= cues.length) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (lastSpokenCueRef.current === idx) return;
+    lastSpokenCueRef.current = idx;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(cues[idx].text);
+    utter.rate = Math.min(1.5, Math.max(0.75, playbackRate * 0.94));
+    utter.volume = isMuted ? 0 : 0.95;
+    window.speechSynthesis.speak(utter);
+  }, [useSpeechPreview, isTemplatePreview, cues, playbackRate, isMuted]);
+
+  useEffect(() => {
+    if (!isTemplatePreview || !isPlaying) {
+      if (synthTimerRef.current) {
+        window.clearInterval(synthTimerRef.current);
+        synthTimerRef.current = null;
+      }
+      if (!isPlaying && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      return;
+    }
+
+    const activeIdx = findActiveCueIndex(cues, currentTime);
+    speakCue(activeIdx);
+
+    synthTimerRef.current = window.setInterval(() => {
+      setCurrentTime((prev) => {
+        const next = prev + 0.1 * playbackRate;
+        const maxDur = duration || estimatedDuration || 60;
+        const nextCueIdx = findActiveCueIndex(cues, next);
+        if (nextCueIdx !== lastSpokenCueRef.current) {
+          speakCue(nextCueIdx);
+        }
+        if (next >= maxDur) {
+          onSaveProgress(item, maxDur, maxDur, true);
+          if (loop) {
+            lastSpokenCueRef.current = -1;
+            return 0;
+          }
+          setIsPlaying(false);
+          ambientEngine.playBell();
+          if (prefs.autoAdvance && onNext && sleepMinutes !== -1) {
+            setTimeout(() => onNext(), 900);
+          }
+          return maxDur;
+        }
+        return next;
+      });
+    }, 100);
+
+    return () => {
+      if (synthTimerRef.current) {
+        window.clearInterval(synthTimerRef.current);
+        synthTimerRef.current = null;
+      }
+    };
+  }, [isTemplatePreview, isPlaying, playbackRate, duration, estimatedDuration, loop, cues, speakCue, item, onSaveProgress, prefs.autoAdvance, onNext, sleepMinutes]);
+
+  const activeCueIndex = useMemo(() => findActiveCueIndex(cues, currentTime), [cues, currentTime]);
+
+  useEffect(() => {
+    if (!isOpen || !followScroll || autoScrollLockRef.current) return;
+    if (activeCueIndex < 0) return;
+    const el = cueRefs.current[activeCueIndex];
+    if (el) {
+      el.scrollIntoView({ behavior: prefs.animationsEnabled ? 'smooth' : 'auto', block: 'center' });
+    }
+  }, [activeCueIndex, isOpen, followScroll, prefs.animationsEnabled]);
+
+  useEffect(() => {
+    if (currentTime <= 1) return;
+    if (Math.abs(currentTime - lastSavedRef.current) >= 10) {
+      lastSavedRef.current = currentTime;
+      const done = duration > 0 && currentTime >= duration * 0.92;
+      onSaveProgress(item, currentTime, duration, done);
+    }
+  }, [currentTime, duration, item, onSaveProgress]);
+
+  const togglePlay = useCallback(async () => {
+    if (isDocument && !hasRealMedia) return;
+    if (hasRealMedia && mediaRef.current) {
+      if (isPlaying) {
+        mediaRef.current.pause();
+        setIsPlaying(false);
+      } else {
+        try {
+          if (currentTime <= 0.2) ambientEngine.playBell();
+          await mediaRef.current.play();
+          setIsPlaying(true);
+          setMediaError('');
+        } catch {
+          setMediaError('Could not stream audio. Check your connection or save it offline.');
+        }
+      }
+    } else if (isTemplatePreview) {
+      if (!isPlaying && currentTime >= (duration || estimatedDuration) - 0.5) {
+        setCurrentTime(0);
+        lastSpokenCueRef.current = -1;
+      }
+      if (!isPlaying && currentTime <= 0.2) ambientEngine.playBell();
+      setIsPlaying((p) => !p);
+    }
+  }, [isDocument, hasRealMedia, isPlaying, currentTime, isTemplatePreview, duration, estimatedDuration]);
+
+  const prevSignalRef = useRef(externalToggleSignal);
+  useEffect(() => {
+    if (externalToggleSignal !== prevSignalRef.current) {
+      prevSignalRef.current = externalToggleSignal;
+      void togglePlay();
+    }
+  }, [externalToggleSignal, togglePlay]);
+
+  const seekTo = useCallback((sec: number) => {
+    const maxD = duration || estimatedDuration || 0;
+    const clamped = Math.max(0, maxD > 0 ? Math.min(maxD, sec) : sec);
+    setCurrentTime(clamped);
+    lastSpokenCueRef.current = -1;
+    if (hasRealMedia && mediaRef.current) {
+      mediaRef.current.currentTime = clamped;
+    }
+  }, [duration, estimatedDuration, hasRealMedia]);
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: item.title,
+        artist: item.speaker || CATEGORY_MAP[item.category].label,
+        album: CATEGORY_MAP[item.category].label,
+        artwork: item.coverImageUrl
+          ? [{ src: item.coverImageUrl, sizes: '512x512', type: 'image/jpeg' }]
+          : [{ src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' }],
+      });
+      navigator.mediaSession.setActionHandler('play', () => void togglePlay());
+      navigator.mediaSession.setActionHandler('pause', () => void togglePlay());
+      navigator.mediaSession.setActionHandler('seekbackward', () => seekTo(currentTime - 15));
+      navigator.mediaSession.setActionHandler('seekforward', () => seekTo(currentTime + 15));
+      if (onNext) navigator.mediaSession.setActionHandler('nexttrack', onNext);
+      if (onPrev) navigator.mediaSession.setActionHandler('previoustrack', onPrev);
+    } catch {
+      // Ignore partial MediaSession support
+    }
+  }, [item, togglePlay, seekTo, currentTime, onNext, onPrev]);
+
+  const handleMediaTimeUpdate = () => {
+    if (!mediaRef.current) return;
+    setCurrentTime(mediaRef.current.currentTime);
+    if (Number.isFinite(mediaRef.current.duration) && mediaRef.current.duration > 0) {
+      setDuration(mediaRef.current.duration);
+    }
+  };
+
+  const handleMediaEnded = () => {
+    setIsPlaying(false);
+    ambientEngine.playBell();
+    onSaveProgress(item, duration, duration, true);
+    if (loop && mediaRef.current) {
+      mediaRef.current.currentTime = 0;
+      void mediaRef.current.play();
+      setIsPlaying(true);
+      return;
+    }
+    if (sleepMinutes === -1) {
+      setSleepMinutes(0);
+      return;
+    }
+    if (prefs.autoAdvance && onNext) {
+      setTimeout(() => onNext(), 800);
+    }
+  };
+
+  const handleJournalSubmit = async () => {
+    if (!journalNote.trim()) return;
+    setJournalSaving(true);
+    try {
+      await onSaveJournal(item, journalNote.trim(), journalMood);
+      setJournalNote('');
+      setJournalSavedBanner(true);
+      setTimeout(() => setJournalSavedBanner(false), 3000);
+    } finally {
+      setJournalSaving(false);
+    }
+  };
+
+  const handleCopyCue = async (cueId: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(
+        `${text}${item.scriptureRef ? ` — ${item.scriptureRef}` : ''}`,
+      );
+      setCopiedCueId(cueId);
+      setTimeout(() => setCopiedCueId(null), 1800);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const handleSaveCueQuote = (cueId: string, text: string, label?: string) => {
+    onSaveQuote({
+      text,
+      label,
+      sourceTitle: item.title,
+      scriptureRef: item.scriptureRef,
+    });
+    setSavedCueId(cueId);
+    setTimeout(() => setSavedCueId(null), 1800);
+  };
+
+  const cat = CATEGORY_MAP[item.category];
+  const readingFontClass = prefs.fontFamily === 'serif' ? 'font-reading-serif' : 'font-reading-sans';
+  const readingSizeClass =
+    prefs.fontSize === 'sm'
+      ? 'text-[16px] leading-[1.75]'
+      : prefs.fontSize === 'lg'
+        ? 'text-[21px] leading-[1.82]'
+        : prefs.fontSize === 'xl'
+          ? 'text-[25px] leading-[1.78]'
+          : 'text-[18.5px] leading-[1.8]';
+
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+
+  return (
+    <>
+      {isAudio && (
+        <audio
+          ref={(el) => {
+            if (!isVideo) mediaRef.current = el;
+          }}
+          src={resolvedMediaUrl}
+          preload="metadata"
+          muted={isMuted}
+          loop={loop}
+          onTimeUpdate={handleMediaTimeUpdate}
+          onLoadedMetadata={handleMediaTimeUpdate}
+          onEnded={handleMediaEnded}
+          onError={() => setMediaError('Audio file could not be loaded.')}
+        />
+      )}
+
+      <AnimatePresence>
+        {isOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: 28 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 36 }}
+            transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            className="fixed inset-0 z-50 flex flex-col bg-[#f8fafd] dark:bg-[#0f1115] text-[#1f1f1f] dark:text-[#e8eaed] pt-safe"
+          >
+            {/* Top Bar */}
+            <header className="flex items-center justify-between gap-4 px-4 sm:px-6 h-14 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-[#14171d]/90 backdrop-blur-md shrink-0">
+              <button
+                onClick={onMinimize}
+                className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                aria-label="Minimize player"
+                title="Minimize"
+              >
+                <ChevronDown className="h-5 w-5" />
+              </button>
+
+              <div className="min-w-0 text-center flex-1">
+                <p className="text-xs font-medium text-[var(--accent)] truncate">
+                  {cat.label}
+                  {item.scriptureRef ? ` · ${item.scriptureRef}` : ''}
+                  {item.isBuiltInOffline ? ' · Offline Built-in' : ''}
+                </p>
+                <h2 className="text-sm font-semibold truncate">{item.title}</h2>
+              </div>
+
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  onClick={() => setFocusMode((f) => !f)}
+                  className={`hidden sm:flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                    focusMode
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                      : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  aria-label={focusMode ? 'Exit focus mode' : 'Focus reading mode'}
+                  title={focusMode ? 'Show artwork & controls' : 'Zen focus mode'}
+                >
+                  {focusMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                </button>
+                <button
+                  onClick={() => onToggleBookmark(item)}
+                  className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  aria-label={isBookmarked ? 'Remove bookmark' : 'Save bookmark'}
+                >
+                  {isBookmarked ? (
+                    <BookmarkCheck className="h-5 w-5 text-[var(--accent)]" />
+                  ) : (
+                    <Bookmark className="h-5 w-5" />
+                  )}
+                </button>
+                <button
+                  onClick={onClose}
+                  className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  aria-label="Close session"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </header>
+
+            {/* Body */}
+            <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+              {/* Left Column (hidden cleanly in Focus Mode) */}
+              {!focusMode && (
+                <div className="lg:w-[40%] xl:w-[37%] shrink-0 overflow-y-auto px-5 sm:px-8 py-5 lg:py-8 border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-slate-800/80 bg-white/50 dark:bg-[#13161c]/50">
+                  <div className="max-w-md mx-auto">
+                    {isVideo ? (
+                      <div className="relative overflow-hidden rounded-2xl bg-black aspect-video shadow-sm">
+                        <video
+                          ref={(el) => {
+                            mediaRef.current = el;
+                          }}
+                          src={resolvedMediaUrl}
+                          poster={item.coverImageUrl || cat.defaultCover}
+                          controls
+                          playsInline
+                          muted={isMuted}
+                          loop={loop}
+                          onPlay={() => setIsPlaying(true)}
+                          onPause={() => setIsPlaying(false)}
+                          onTimeUpdate={handleMediaTimeUpdate}
+                          onLoadedMetadata={handleMediaTimeUpdate}
+                          onEnded={handleMediaEnded}
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <div className="relative overflow-hidden rounded-3xl aspect-[16/10] lg:aspect-[4/3] bg-slate-200 dark:bg-slate-800 shadow-sm">
+                        <SafeImage
+                          src={item.coverImageUrl || cat.defaultCover}
+                          alt={item.title}
+                          category={item.category}
+                          className="w-full h-full object-cover"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/68 via-black/15 to-transparent" />
+                        <div className="absolute bottom-4 left-4 right-4 text-white">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs opacity-90 truncate">
+                              {formatDisplayDate(item.publishDate)}
+                              {item.speaker ? ` · ${item.speaker}` : ''}
+                            </p>
+                            {isPlaying && (
+                              <span className="flex items-end gap-[3px] h-3.5 shrink-0" aria-hidden="true">
+                                <span className="w-[3px] h-full rounded-full bg-white eq-bar" />
+                                <span className="w-[3px] h-full rounded-full bg-white eq-bar eq-bar-2" />
+                                <span className="w-[3px] h-full rounded-full bg-white eq-bar eq-bar-3" />
+                              </span>
+                            )}
+                          </div>
+                          {isTemplatePreview && (
+                            <p className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] bg-black/45 backdrop-blur-sm px-2.5 py-1 rounded-full">
+                              <Mic className="h-3 w-3" />
+                              Built-in offline preview · Replace anytime in Studio
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="mt-5">
+                      <h1 className="font-display text-xl sm:text-2xl font-semibold tracking-tight leading-snug text-balance">
+                        {item.title}
+                      </h1>
+                      {item.subtitle && (
+                        <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+                          {item.subtitle}
+                        </p>
+                      )}
+                      {item.summary && (
+                        <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300 hidden sm:block">
+                          {item.summary}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Quick Action Bar */}
+                    <div className="mt-5 flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => onToggleOffline(item)}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          isSavedOffline
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                            : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {isSavedOffline ? <CheckCircle2 className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+                        {isSavedOffline ? 'Saved Offline' : 'Save Offline'}
+                      </button>
+
+                      {resolvedDownloadUrl && isValidSafeHref(resolvedDownloadUrl) && (
+                        <a
+                          href={resolvedDownloadUrl}
+                          download={item.fileName || undefined}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Download{item.fileSizeBytes ? ` (${formatBytes(item.fileSizeBytes)})` : ''}
+                        </a>
+                      )}
+
+                      {cues.length > 0 && (
+                        <button
+                          onClick={() => setPanel(panel === 'export' ? 'none' : 'export')}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            panel === 'export'
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                              : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <FileDown className="h-3.5 w-3.5" />
+                          Export
+                        </button>
+                      )}
+
+                      <button
+                        onClick={() => setPanel(panel === 'journal' ? 'none' : 'journal')}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          panel === 'journal'
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                            : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        <PenLine className="h-3.5 w-3.5" />
+                        Reflect
+                      </button>
+
+                      <button
+                        onClick={() => setPanel(panel === 'queue' ? 'none' : 'queue')}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          panel === 'queue'
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                            : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        <ListMusic className="h-3.5 w-3.5" />
+                        Queue
+                      </button>
+
+                      <button
+                        onClick={() => onSaveProgress(item, duration, duration, !isCompleted)}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          isCompleted
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {isCompleted ? 'Completed' : 'Mark Done'}
+                      </button>
+                    </div>
+
+                    {isTemplatePreview && (
+                      <div className="mt-4 flex items-center justify-between rounded-2xl bg-[var(--surface-tint)] px-4 py-3 text-xs">
+                        <span className="text-slate-600 dark:text-slate-300">
+                          Playback: <strong className="font-semibold text-[#1f1f1f] dark:text-white">{useSpeechPreview ? 'Read-Aloud Voice' : 'Timed Visual Sync'}</strong>
+                        </span>
+                        <button
+                          onClick={() => {
+                            setUseSpeechPreview((v) => !v);
+                            lastSpokenCueRef.current = -1;
+                          }}
+                          className="font-medium text-[var(--accent)] hover:underline whitespace-nowrap shrink-0 ml-2"
+                        >
+                          {useSpeechPreview ? 'Silent timer' : 'Voice preview'}
+                        </button>
+                      </div>
+                    )}
+
+                    {isDocument && resolvedMediaUrl && isValidSafeHref(resolvedMediaUrl) && (
+                      <div className="mt-4 flex items-center justify-between rounded-2xl bg-[var(--surface-tint)] px-4 py-3 text-sm">
+                        <span className="truncate font-medium">{item.fileName || 'Attached Resource'}</span>
+                        <a
+                          href={resolvedMediaUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[var(--accent)] font-medium text-xs whitespace-nowrap ml-3"
+                        >
+                          Open
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      </div>
+                    )}
+
+                    <AnimatePresence>
+                      {panel === 'export' && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          className="overflow-hidden"
+                        >
+                          <div className="mt-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#191d24] p-4">
+                            <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mb-3">
+                              Download aligned text or lyrics
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                onClick={() => triggerTextDownload(exportCuesToSrt(cues), `${item.id}.srt`)}
+                                className="rounded-xl bg-slate-100 dark:bg-slate-800 px-3.5 py-2 text-xs font-medium hover:bg-[var(--accent-soft)] hover:text-[var(--accent-soft-fg)] transition-colors"
+                              >
+                                Subtitles (.srt)
+                              </button>
+                              <button
+                                onClick={() => triggerTextDownload(exportCuesToLrc(cues, item.title), `${item.id}.lrc`)}
+                                className="rounded-xl bg-slate-100 dark:bg-slate-800 px-3.5 py-2 text-xs font-medium hover:bg-[var(--accent-soft)] hover:text-[var(--accent-soft-fg)] transition-colors"
+                              >
+                                Lyrics (.lrc)
+                              </button>
+                              <button
+                                onClick={() => triggerTextDownload(exportCuesToTxt(cues, item.title, item.scriptureRef), `${item.id}.txt`)}
+                                className="rounded-xl bg-slate-100 dark:bg-slate-800 px-3.5 py-2 text-xs font-medium hover:bg-[var(--accent-soft)] hover:text-[var(--accent-soft-fg)] transition-colors"
+                              >
+                                Plain Text (.txt)
+                              </button>
+                            </div>
+                          </div>
+                        </motion.div>
+                      )}
+
+                      {panel === 'journal' && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          className="overflow-hidden"
+                        >
+                          <div className="mt-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#191d24] p-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                              <p className="text-xs font-semibold">
+                                {isSignedIn ? 'Private Prayer Note (Synced)' : 'Offline Local Note'}
+                              </p>
+                              <div className="flex flex-wrap gap-1">
+                                {(['peaceful', 'grateful', 'hopeful', 'seeking', 'heavy'] as JournalMood[]).map((m) => (
+                                  <button
+                                    key={m}
+                                    onClick={() => setJournalMood(m)}
+                                    className={`px-2 py-0.5 rounded-md text-[11px] capitalize transition-colors ${
+                                      journalMood === m
+                                        ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] font-medium'
+                                        : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    {m}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <textarea
+                              rows={3}
+                              value={journalNote}
+                              onChange={(e) => setJournalNote(e.target.value)}
+                              placeholder="Write a word, phrase, or prayer that stood out to you..."
+                              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none"
+                            />
+                            <div className="mt-2.5 flex items-center justify-between">
+                              <span className="text-xs text-emerald-600 dark:text-emerald-400">
+                                {journalSavedBanner ? 'Saved to your journal' : !isSignedIn ? 'Saved offline on device' : ''}
+                              </span>
+                              <button
+                                onClick={() => void handleJournalSubmit()}
+                                disabled={journalSaving || !journalNote.trim()}
+                                className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] disabled:opacity-45 hover:bg-[var(--accent-hover)] transition-colors"
+                              >
+                                {journalSaving ? 'Saving...' : 'Save Note'}
+                              </button>
+                            </div>
+                            {!isSignedIn && (
+                              <button
+                                onClick={onRequestSignIn}
+                                className="mt-2 text-[11px] text-[var(--accent)] hover:underline"
+                              >
+                                Sign in to sync notes across devices
+                              </button>
+                            )}
+                          </div>
+                        </motion.div>
+                      )}
+
+                      {panel === 'queue' && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          className="overflow-hidden"
+                        >
+                          <div className="mt-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#191d24] p-3 max-h-60 overflow-y-auto space-y-1">
+                            {queueItems.map((q) => (
+                              <button
+                                key={q.id}
+                                onClick={() => {
+                                  onSelectQueueItem(q);
+                                  setPanel('none');
+                                }}
+                                className={`w-full text-left px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs transition-colors ${
+                                  q.id === item.id
+                                    ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] font-semibold'
+                                    : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                <span className="truncate">{q.title}</span>
+                                <span className="font-mono tabular-nums opacity-70 shrink-0">
+                                  {q.durationSec > 0 ? formatTime(q.durationSec) : 'Doc'}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </motion.div>
+                      )}
+
+                      {panel === 'ambient' && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          className="overflow-hidden"
+                        >
+                          <div className="mt-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#191d24] p-4">
+                            <div className="flex items-center justify-between mb-3">
+                              <p className="text-xs font-semibold">Ambient Soundscape</p>
+                              <span className="text-xs text-slate-500 tabular-nums">{Math.round(prefs.ambientVolume * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={1}
+                              step={0.05}
+                              value={prefs.ambientVolume}
+                              onChange={(e) => onUpdatePrefs({ ambientVolume: Number(e.target.value) })}
+                              className="md-slider w-full mb-3"
+                              aria-label="Ambient volume"
+                            />
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              {AMBIENT_PRESETS.map((preset) => (
+                                <button
+                                  key={preset.id}
+                                  onClick={() => {
+                                    setActiveAmbient(preset.id);
+                                    onUpdatePrefs({ ambientPreset: preset.id });
+                                  }}
+                                  className={`rounded-xl px-3 py-2 text-left text-xs transition-colors border ${
+                                    activeAmbient === preset.id
+                                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] font-medium'
+                                      : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                  }`}
+                                >
+                                  <div className="font-medium">{preset.label}</div>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </motion.div>
+                      )}
+
+                      {panel === 'sleep' && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          className="overflow-hidden"
+                        >
+                          <div className="mt-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#191d24] p-4">
+                            <p className="text-xs font-semibold mb-3">
+                              Sleep Timer
+                              {sleepEndsAt && (
+                                <span className="ml-2 font-normal text-slate-500 tabular-nums">
+                                  ({Math.max(1, Math.ceil((sleepEndsAt - Date.now()) / 60000))}m left)
+                                </span>
+                              )}
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {SLEEP_OPTIONS.map((opt) => (
+                                <button
+                                  key={opt.value}
+                                  onClick={() => {
+                                    setSleepMinutes(opt.value);
+                                    setPanel('none');
+                                  }}
+                                  className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                                    sleepMinutes === opt.value
+                                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                      : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    {mediaError && (
+                      <p className="mt-3 text-xs text-red-600 dark:text-red-400">{mediaError}</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Right Column: Synchronized Text-Audio Stream */}
+              <div className="flex-1 min-h-0 flex flex-col relative bg-[#f8fafd] dark:bg-[#0f1115]">
+                <div className="flex items-center justify-between px-5 sm:px-8 py-3 border-b border-slate-200/70 dark:border-slate-800/70 shrink-0">
+                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {cues.length > 0
+                      ? `Synced text · ${cues.length} lines · Tap any line to jump`
+                      : 'Session text'}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      onClick={() => onUpdatePrefs({ fontFamily: prefs.fontFamily === 'serif' ? 'sans' : 'serif' })}
+                      className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                    >
+                      {prefs.fontFamily === 'serif' ? 'Serif' : 'Sans'}
+                    </button>
+                    {cues.length > 0 && (
+                      <button
+                        onClick={() => {
+                          setFollowScroll(true);
+                          autoScrollLockRef.current = false;
+                          cueRefs.current[Math.max(0, activeCueIndex)]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                          followScroll
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <AlignCenter className="h-3.5 w-3.5" />
+                        Follow
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div
+                  ref={transcriptContainerRef}
+                  onWheel={() => {
+                    if (followScroll) {
+                      autoScrollLockRef.current = true;
+                      setFollowScroll(false);
+                    }
+                  }}
+                  onTouchMove={() => {
+                    if (followScroll) {
+                      autoScrollLockRef.current = true;
+                      setFollowScroll(false);
+                    }
+                  }}
+                  className="flex-1 overflow-y-auto px-5 sm:px-10 lg:px-14 py-8"
+                >
+                  {cues.length > 0 ? (
+                    <div className={`${focusMode ? 'max-w-3xl' : 'max-w-2xl'} mx-auto space-y-3 pb-24`}>
+                      {cues.map((cue, idx) => {
+                        const isActive = idx === activeCueIndex && (isPlaying || currentTime > 0);
+                        const isPast = idx < activeCueIndex;
+                        const cueDur = Math.max(0.5, cue.endSec - cue.startSec);
+                        const cueProgress = isActive
+                          ? Math.max(0, Math.min(100, ((currentTime - cue.startSec) / cueDur) * 100))
+                          : 0;
+
+                        return (
+                          <div
+                            key={cue.id}
+                            ref={(el) => {
+                              cueRefs.current[idx] = el;
+                            }}
+                            className={`group relative w-full rounded-2xl transition-all duration-200 overflow-hidden ${
+                              isActive
+                                ? 'bg-white dark:bg-[#1a1f28] shadow-sm ring-1 ring-[var(--accent-ring)] text-[#111827] dark:text-white'
+                                : isPast
+                                  ? 'text-slate-500 dark:text-slate-500 hover:bg-white/70 dark:hover:bg-white/5'
+                                  : 'text-slate-700 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-white/5'
+                            }`}
+                          >
+                            {isActive && (
+                              <div
+                                className="absolute top-0 left-0 h-[3px] bg-[var(--accent)] transition-[width] duration-150"
+                                style={{ width: `${cueProgress}%` }}
+                              />
+                            )}
+                            <button
+                              onClick={() => seekTo(cue.startSec)}
+                              className="w-full text-left px-5 pt-4 pb-2"
+                            >
+                              <div className="flex items-center justify-between gap-3 mb-1.5">
+                                <span
+                                  className={`text-xs font-medium inline-flex items-center gap-2 ${
+                                    isActive ? 'text-[var(--accent)]' : 'text-slate-400 dark:text-slate-500'
+                                  }`}
+                                >
+                                  {cue.label || `Line ${idx + 1}`}
+                                  {isActive && isPlaying && (
+                                    <span className="inline-flex items-end gap-[2px] h-2.5" aria-hidden="true">
+                                      <span className="w-[2px] h-full rounded-full bg-[var(--accent)] eq-bar" />
+                                      <span className="w-[2px] h-full rounded-full bg-[var(--accent)] eq-bar eq-bar-2" />
+                                      <span className="w-[2px] h-full rounded-full bg-[var(--accent)] eq-bar eq-bar-3" />
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                                  {formatTime(cue.startSec)}
+                                </span>
+                              </div>
+                              <p className={`${readingFontClass} ${readingSizeClass} ${isActive ? 'font-medium' : 'font-normal'}`}>
+                                {cue.text}
+                              </p>
+                            </button>
+
+                            <div className={`flex items-center justify-end gap-1 px-4 pb-2.5 transition-opacity ${isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'}`}>
+                              <button
+                                onClick={() => handleSaveCueQuote(cue.id, cue.text, cue.label)}
+                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-slate-500 hover:text-[var(--accent)] hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                                title="Save to favorite quotes"
+                              >
+                                {savedCueId === cue.id ? <Check className="h-3 w-3 text-emerald-600" /> : <Quote className="h-3 w-3" />}
+                                {savedCueId === cue.id ? 'Saved' : 'Save Quote'}
+                              </button>
+                              <button
+                                onClick={() => void handleCopyCue(cue.id, cue.text)}
+                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-slate-500 hover:text-[var(--accent)] hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                                title="Copy verse/line"
+                              >
+                                {copiedCueId === cue.id ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                                {copiedCueId === cue.id ? 'Copied' : 'Copy'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="max-w-xl mx-auto py-12 text-center">
+                      <p className={`${readingFontClass} ${readingSizeClass} text-slate-600 dark:text-slate-300`}>
+                        {item.summary || 'No synchronized text cues have been added to this session yet.'}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {!followScroll && cues.length > 0 && isPlaying && (
+                  <button
+                    onClick={() => {
+                      setFollowScroll(true);
+                      autoScrollLockRef.current = false;
+                      cueRefs.current[Math.max(0, activeCueIndex)]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }}
+                    className="absolute bottom-5 right-6 inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-medium text-[var(--accent-fg)] shadow-lg hover:bg-[var(--accent-hover)] transition-colors"
+                  >
+                    <AlignCenter className="h-3.5 w-3.5" />
+                    Re-sync with audio
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Bottom Transport Dock */}
+            {!isDocument && (
+              <footer className="shrink-0 border-t border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-[#14171d]/95 backdrop-blur-md px-4 sm:px-8 pt-3 pb-safe">
+                <div className="max-w-4xl mx-auto">
+                  <div className="flex items-center gap-3">
+                    <span className="w-10 text-right text-xs font-mono tabular-nums text-slate-500">
+                      {formatTime(currentTime)}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(1, duration || estimatedDuration || 1)}
+                      step={0.1}
+                      value={Math.min(currentTime, Math.max(1, duration || estimatedDuration || 1))}
+                      onChange={(e) => seekTo(Number(e.target.value))}
+                      className="md-slider flex-1"
+                      style={{
+                        background: `linear-gradient(to right, var(--accent) ${progressPct}%, rgba(120,130,145,0.28) ${progressPct}%)`,
+                      }}
+                      aria-label="Seek timeline"
+                    />
+                    <span className="w-10 text-xs font-mono tabular-nums text-slate-500">
+                      {formatTime(duration || estimatedDuration)}
+                    </span>
+                  </div>
+
+                  <div className="mt-2.5 flex items-center justify-between gap-2 pb-1">
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => {
+                          const nextIdx = (SPEEDS.indexOf(playbackRate) + 1) % SPEEDS.length;
+                          setPlaybackRate(SPEEDS[nextIdx]);
+                        }}
+                        className="h-10 min-w-[46px] rounded-full px-2 text-xs font-semibold tabular-nums hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        title="Playback speed"
+                      >
+                        {playbackRate}x
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (focusMode) setFocusMode(false);
+                          setPanel(panel === 'ambient' ? 'none' : 'ambient');
+                        }}
+                        className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                          activeAmbient !== 'none' || panel === 'ambient'
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                            : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                        title="Ambient background sound"
+                        aria-label="Ambient background sound"
+                      >
+                        <Wind className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1 sm:gap-2.5">
+                      {onPrev && (
+                        <button
+                          onClick={onPrev}
+                          className="hidden sm:flex h-10 w-10 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                          aria-label="Previous session"
+                        >
+                          <SkipBack className="h-4 w-4" />
+                        </button>
+                      )}
+                      <button
+                        onClick={() => seekTo(currentTime - 15)}
+                        className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        aria-label="Back 15 seconds"
+                      >
+                        <RotateCcw className="h-5 w-5" />
+                      </button>
+                      <button
+                        onClick={() => void togglePlay()}
+                        className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shadow-md hover:bg-[var(--accent-hover)] active:scale-95 transition-all"
+                        aria-label={isPlaying ? 'Pause' : 'Play'}
+                      >
+                        {isPlaying ? (
+                          <Pause className="h-6 w-6 fill-current" />
+                        ) : (
+                          <Play className="h-6 w-6 fill-current ml-0.5" />
+                        )}
+                      </button>
+                      <button
+                        onClick={() => seekTo(currentTime + 15)}
+                        className="flex h-11 w-11 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        aria-label="Forward 15 seconds"
+                      >
+                        <RotateCw className="h-5 w-5" />
+                      </button>
+                      {onNext && (
+                        <button
+                          onClick={onNext}
+                          className="hidden sm:flex h-10 w-10 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                          aria-label="Next session"
+                        >
+                          <SkipForward className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => {
+                          if (focusMode) setFocusMode(false);
+                          setPanel(panel === 'sleep' ? 'none' : 'sleep');
+                        }}
+                        className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                          sleepMinutes !== 0 || panel === 'sleep'
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                            : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                        title="Sleep timer"
+                        aria-label="Sleep timer"
+                      >
+                        <Timer className="h-4 w-4" />
+                      </button>
+                      <button
+                        onClick={() => setLoop((l) => !l)}
+                        className={`hidden sm:flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                          loop ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]' : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                        title="Repeat session"
+                        aria-label="Repeat session"
+                      >
+                        <Repeat className="h-4 w-4" />
+                      </button>
+                      <button
+                        onClick={() => setIsMuted((m) => !m)}
+                        className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        title={isMuted ? 'Unmute' : 'Mute'}
+                        aria-label={isMuted ? 'Unmute' : 'Mute'}
+                      >
+                        {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </footer>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
+  );
+}

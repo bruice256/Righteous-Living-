@@ -1,0 +1,1940 @@
+import { useEffect, useMemo, useState, useCallback } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getCountFromServer,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  Play,
+  Pause,
+  Bookmark,
+  BookmarkCheck,
+  Download,
+  CheckCircle2,
+  Search,
+  Home,
+  BookOpen,
+  Heart,
+  HardDriveDownload,
+  Upload,
+  Settings,
+  WifiOff,
+  Sun,
+  Headphones,
+  Music,
+  Video,
+  FileText,
+  Sparkles,
+  ChevronRight,
+  Trash2,
+  Quote,
+  Sunrise,
+  Sunset,
+  Clock,
+} from 'lucide-react';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  isOwnerEmail,
+  OperationType,
+  OWNER_EMAIL,
+  testConnection,
+} from './lib/firebase';
+import {
+  CATEGORIES,
+  CATEGORY_MAP,
+  DEFAULT_APP_SETTINGS,
+  DEFAULT_PREFS,
+  GENERATED_IMAGES,
+  formatBytes,
+  formatDisplayDate,
+  formatTime,
+  getTodayIsoDate,
+  getWeekDates,
+  isValidSafeHref,
+  resolveMediaUrl,
+  type AppSettings,
+  type AppView,
+  type BookmarkItem,
+  type ContentCategory,
+  type ContentItem,
+  type JournalEntry,
+  type JournalMood,
+  type PrayerCategory,
+  type PrayerRequestItem,
+  type ProgressItem,
+  type SavedQuote,
+  type UserPreferences,
+} from './types';
+import {
+  clearAllOfflineData,
+  getOfflineRecords,
+  removeItemOffline,
+  saveItemOffline,
+  type OfflineRecord,
+} from './lib/offlineCache';
+import { buildSampleTemplateItems } from './lib/sampleTemplate';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { SafeImage } from './components/SafeImage';
+import { SessionPlayerModal } from './components/SessionPlayerModal';
+import { OwnerStudioView } from './components/OwnerStudioView';
+import { PrayerAndJournalView } from './components/PrayerAndJournalView';
+import { SettingsView } from './components/SettingsView';
+import { PWAInstallButton } from './components/PWAInstallButton';
+
+const PREFS_LOCAL_KEY = 'selah_user_prefs_v1';
+const LOCAL_JOURNAL_KEY = 'selah_local_journal_v1';
+const LOCAL_PROGRESS_KEY = 'selah_local_progress_v1';
+const LOCAL_BOOKMARKS_KEY = 'selah_local_bookmarks_v1';
+const LOCAL_QUOTES_KEY = 'selah_saved_quotes_v1';
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota issues gracefully
+  }
+}
+
+function loadLocalPrefs(): UserPreferences {
+  try {
+    const raw = localStorage.getItem(PREFS_LOCAL_KEY);
+    if (!raw) return DEFAULT_PREFS;
+    return { ...DEFAULT_PREFS, ...(JSON.parse(raw) as Partial<UserPreferences>) };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
+function getGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Good morning';
+  if (hour < 18) return 'Good afternoon';
+  return 'Good evening';
+}
+
+function getCategoryIcon(cat: ContentCategory) {
+  switch (cat) {
+    case 'meditation':
+      return Sun;
+    case 'song':
+      return Music;
+    case 'video':
+      return Video;
+    case 'resource':
+      return FileText;
+    case 'prayer':
+      return Heart;
+    case 'bible':
+    case 'bible_story':
+    case 'devotion':
+      return BookOpen;
+    default:
+      return Headphones;
+  }
+}
+
+function SelahApp() {
+  const isOnline = useOnlineStatus();
+
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authError, setAuthError] = useState('');
+
+  const [activeView, setActiveView] = useState<AppView>('today');
+  const [prefs, setPrefs] = useState<UserPreferences>(loadLocalPrefs);
+  const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+
+  const [contentItems, setContentItems] = useState<ContentItem[]>([]);
+  const [loadingContent, setLoadingContent] = useState(true);
+  const [offlineRecords, setOfflineRecords] = useState<OfflineRecord[]>(() => getOfflineRecords());
+
+  const [bookmarks, setBookmarks] = useState<Record<string, BookmarkItem>>(() =>
+    loadJson<Record<string, BookmarkItem>>(LOCAL_BOOKMARKS_KEY, {}),
+  );
+  const [progressMap, setProgressMap] = useState<Record<string, ProgressItem>>(() =>
+    loadJson<Record<string, ProgressItem>>(LOCAL_PROGRESS_KEY, {}),
+  );
+  const [journalEntries, setJournalEntries] = useState<JournalEntry[]>(() =>
+    loadJson<JournalEntry[]>(LOCAL_JOURNAL_KEY, []),
+  );
+  const [savedQuotes, setSavedQuotes] = useState<SavedQuote[]>(() =>
+    loadJson<SavedQuote[]>(LOCAL_QUOTES_KEY, []),
+  );
+  const [prayerRequests, setPrayerRequests] = useState<PrayerRequestItem[]>([]);
+  const [amenCounts, setAmenCounts] = useState<Record<string, number>>({});
+  const [myAmens, setMyAmens] = useState<Record<string, boolean>>({});
+  const [selectedDateIso, setSelectedDateIso] = useState<string>(getTodayIsoDate());
+
+  // Built-in offline-first template sessions so the standalone APK always opens with rich playable content
+  const builtInOfflineItems = useMemo<ContentItem[]>(
+    () => buildSampleTemplateItems('builtin_offline').map((i) => ({ ...i, isBuiltInOffline: true })),
+    [],
+  );
+
+  // Library filters
+  const [librarySearch, setLibrarySearch] = useState('');
+  const [libraryCategory, setLibraryCategory] = useState<ContentCategory | 'all'>('all');
+  const [libraryMediaFilter, setLibraryMediaFilter] = useState<'all' | 'audio' | 'video' | 'document'>('all');
+  const [savedSubTab, setSavedSubTab] = useState<'offline' | 'bookmarks'>('offline');
+
+  // Active player state
+  const [activeSession, setActiveSession] = useState<ContentItem | null>(null);
+  const [playerOpen, setPlayerOpen] = useState(false);
+  const [miniMeta, setMiniMeta] = useState({ isPlaying: false, currentTime: 0, duration: 0 });
+  const [toggleSignal, setToggleSignal] = useState(0);
+
+  const [toastMsg, setToastMsg] = useState('');
+
+  const isOwner = Boolean(user && isOwnerEmail(user.email, user.emailVerified));
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => {
+      setToastMsg((prev) => (prev === msg ? '' : prev));
+    }, 3000);
+  }, []);
+
+  // Boot Firestore connectivity check
+  useEffect(() => {
+    void testConnection();
+  }, []);
+
+  // Apply theme, dark mode, and reduced motion preferences to <html>
+  useEffect(() => {
+    const html = document.documentElement;
+    html.setAttribute('data-theme', prefs.colorTheme);
+    html.classList.toggle('reduce-motion', !prefs.animationsEnabled);
+
+    const resolveDark = () => {
+      if (prefs.appearanceMode === 'dark') return true;
+      if (prefs.appearanceMode === 'light') return false;
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    };
+    const applyDark = () => html.classList.toggle('dark', resolveDark());
+    applyDark();
+
+    if (prefs.appearanceMode === 'system') {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      mq.addEventListener('change', applyDark);
+      return () => mq.removeEventListener('change', applyDark);
+    }
+  }, [prefs.colorTheme, prefs.appearanceMode, prefs.animationsEnabled]);
+
+  // Listen to Firebase Auth state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Fetch global template branding settings
+  useEffect(() => {
+    let active = true;
+    const loadSettings = async () => {
+      try {
+        const snap = await getDoc(doc(db, 'appConfig', 'settings'));
+        if (snap.exists() && active) {
+          const data = snap.data() as AppSettings;
+          setAppSettings({ ...DEFAULT_APP_SETTINGS, ...data });
+          // If user hasn't picked a local theme override, adopt owner's default theme
+          if (!localStorage.getItem(PREFS_LOCAL_KEY) && data.defaultColorTheme) {
+            setPrefs((prev) => ({ ...prev, colorTheme: data.defaultColorTheme }));
+          }
+        }
+      } catch {
+        // Default settings remain active if document not yet created
+      }
+    };
+    void loadSettings();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Fetch content library (published for everyone, drafts included for owner)
+  const fetchContent = useCallback(async (ownerMode: boolean) => {
+    setLoadingContent(true);
+    try {
+      const colRef = collection(db, 'content');
+      const q = ownerMode
+        ? query(colRef, limit(100))
+        : query(colRef, where('published', '==', true), limit(100));
+      const snap = await getDocs(q);
+      const list: ContentItem[] = snap.docs
+        .map((d) => ({ ...(d.data() as ContentItem), id: d.id }))
+        .sort((a, b) => (a.publishDate < b.publishDate ? 1 : a.publishDate > b.publishDate ? -1 : 0));
+      setContentItems(list);
+    } catch (err) {
+      // Fallback to offline records cleanly when offline
+      if (!navigator.onLine) {
+        setContentItems(getOfflineRecords().map((r) => r.item));
+      } else {
+        console.warn('Content fetch note:', err);
+      }
+    } finally {
+      setLoadingContent(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    void fetchContent(isOwner);
+  }, [authReady, isOwner, fetchContent]);
+
+  // Fetch private user data when signed in (merges cleanly with offline local records)
+  useEffect(() => {
+    if (!authReady || !user) {
+      setBookmarks(loadJson<Record<string, BookmarkItem>>(LOCAL_BOOKMARKS_KEY, {}));
+      setProgressMap(loadJson<Record<string, ProgressItem>>(LOCAL_PROGRESS_KEY, {}));
+      setJournalEntries(loadJson<JournalEntry[]>(LOCAL_JOURNAL_KEY, []));
+      return;
+    }
+    const uid = user.uid;
+    const loadUserData = async () => {
+      try {
+        const [profileSnap, bmSnap, progSnap, journalSnap] = await Promise.all([
+          getDoc(doc(db, 'users', uid)),
+          getDocs(query(collection(db, 'users', uid, 'bookmarks'), limit(100))),
+          getDocs(query(collection(db, 'users', uid, 'progress'), limit(100))),
+          getDocs(query(collection(db, 'users', uid, 'journal'), orderBy('createdAt', 'desc'), limit(50))),
+        ]);
+
+        if (profileSnap.exists()) {
+          const remotePrefs = profileSnap.data() as Partial<UserPreferences>;
+          const merged = { ...DEFAULT_PREFS, ...loadLocalPrefs(), ...remotePrefs };
+          setPrefs(merged);
+          localStorage.setItem(PREFS_LOCAL_KEY, JSON.stringify(merged));
+        }
+
+        const localBm = loadJson<Record<string, BookmarkItem>>(LOCAL_BOOKMARKS_KEY, {});
+        const bmObj: Record<string, BookmarkItem> = { ...localBm };
+        bmSnap.docs.forEach((d) => {
+          bmObj[d.id] = d.data() as BookmarkItem;
+        });
+        setBookmarks(bmObj);
+        saveJson(LOCAL_BOOKMARKS_KEY, bmObj);
+
+        const localProg = loadJson<Record<string, ProgressItem>>(LOCAL_PROGRESS_KEY, {});
+        const pObj: Record<string, ProgressItem> = { ...localProg };
+        progSnap.docs.forEach((d) => {
+          pObj[d.id] = d.data() as ProgressItem;
+        });
+        setProgressMap(pObj);
+        saveJson(LOCAL_PROGRESS_KEY, pObj);
+
+        const remoteJournal = journalSnap.docs.map((d) => ({ ...(d.data() as JournalEntry), id: d.id }));
+        const localJournal = loadJson<JournalEntry[]>(LOCAL_JOURNAL_KEY, []);
+        const remoteIds = new Set(remoteJournal.map((j) => j.id));
+        const mergedJournal = [...remoteJournal, ...localJournal.filter((j) => !remoteIds.has(j.id))];
+        setJournalEntries(mergedJournal);
+        saveJson(LOCAL_JOURNAL_KEY, mergedJournal);
+      } catch (err) {
+        console.warn('User profile sync note:', err);
+      }
+    };
+    void loadUserData();
+  }, [authReady, user]);
+
+  // Fetch community prayer requests
+  const fetchPrayerWall = useCallback(async () => {
+    try {
+      const q = query(collection(db, 'prayerRequests'), orderBy('createdAt', 'desc'), limit(40));
+      const snap = await getDocs(q);
+      const reqs = snap.docs.map((d) => ({ ...(d.data() as PrayerRequestItem), id: d.id }));
+      setPrayerRequests(reqs);
+
+      // Load counts and current user's amens
+      const counts: Record<string, number> = {};
+      const mine: Record<string, boolean> = {};
+      await Promise.all(
+        reqs.slice(0, 20).map(async (r) => {
+          try {
+            const cSnap = await getCountFromServer(collection(db, 'prayerRequests', r.id, 'amens'));
+            counts[r.id] = cSnap.data().count;
+            if (auth.currentUser) {
+              const myDoc = await getDoc(doc(db, 'prayerRequests', r.id, 'amens', auth.currentUser.uid));
+              mine[r.id] = myDoc.exists();
+            }
+          } catch {
+            counts[r.id] = 0;
+          }
+        }),
+      );
+      setAmenCounts(counts);
+      setMyAmens(mine);
+    } catch {
+      // Ignore if offline or empty
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeView === 'prayer' && authReady) {
+      void fetchPrayerWall();
+    }
+  }, [activeView, authReady, fetchPrayerWall]);
+
+  const handleSignIn = async () => {
+    setAuthError('');
+    try {
+      await signInWithPopup(auth, googleProvider);
+      showToast('Signed in successfully.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-in cancelled.';
+      setAuthError(msg);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    showToast('Signed out.');
+  };
+
+  const updatePrefs = useCallback(
+    (patch: Partial<UserPreferences>) => {
+      setPrefs((prev) => {
+        const next = { ...prev, ...patch };
+        localStorage.setItem(PREFS_LOCAL_KEY, JSON.stringify(next));
+        if (auth.currentUser) {
+          const uid = auth.currentUser.uid;
+          void setDoc(
+            doc(db, 'users', uid),
+            {
+              displayName: (next.displayName || auth.currentUser.displayName || '').slice(0, 80),
+              colorTheme: next.colorTheme,
+              appearanceMode: next.appearanceMode,
+              fontFamily: next.fontFamily,
+              fontSize: next.fontSize,
+              animationsEnabled: next.animationsEnabled,
+              autoScroll: next.autoScroll,
+              autoAdvance: next.autoAdvance,
+              ambientPreset: next.ambientPreset,
+              ambientVolume: next.ambientVolume,
+              reminderEnabled: next.reminderEnabled,
+              reminderTime: next.reminderTime,
+              streakCount: next.streakCount,
+              completedCount: next.completedCount,
+              lastActiveDate: next.lastActiveDate || getTodayIsoDate(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          ).catch(() => undefined);
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleToggleBookmark = async (item: ContentItem) => {
+    const already = Boolean(bookmarks[item.id]);
+    const localRecord: BookmarkItem = {
+      contentId: item.id,
+      title: item.title.slice(0, 140),
+      category: item.category,
+      createdAt: new Date().toISOString(),
+    };
+
+    // Always update locally first so bookmarking works instantaneously offline
+    setBookmarks((prev) => {
+      const next = { ...prev };
+      if (already) delete next[item.id];
+      else next[item.id] = localRecord;
+      saveJson(LOCAL_BOOKMARKS_KEY, next);
+      return next;
+    });
+
+    if (!user || !navigator.onLine) {
+      showToast(already ? 'Removed from bookmarks.' : 'Bookmarked on this device.');
+      return;
+    }
+
+    const path = `users/${user.uid}/bookmarks/${item.id}`;
+    try {
+      if (already) {
+        await deleteDoc(doc(db, 'users', user.uid, 'bookmarks', item.id));
+        showToast('Removed from saved bookmarks.');
+      } else {
+        await setDoc(doc(db, 'users', user.uid, 'bookmarks', item.id), {
+          contentId: item.id,
+          title: item.title.slice(0, 140),
+          category: item.category,
+          createdAt: serverTimestamp(),
+        });
+        showToast('Saved to bookmarks.');
+      }
+    } catch (err) {
+      handleFirestoreError(err, already ? OperationType.DELETE : OperationType.CREATE, path);
+    }
+  };
+
+  const handleToggleOffline = async (item: ContentItem) => {
+    const exists = offlineRecords.some((r) => r.item.id === item.id);
+    if (exists) {
+      await removeItemOffline(item.id);
+      setOfflineRecords(getOfflineRecords());
+      showToast('Removed from offline storage.');
+    } else {
+      await saveItemOffline(item);
+      setOfflineRecords(getOfflineRecords());
+      showToast('Saved offline for listening without internet.');
+    }
+  };
+
+  const handleClearOffline = async () => {
+    await clearAllOfflineData();
+    setOfflineRecords([]);
+    showToast('Offline cache cleared.');
+  };
+
+  const handleSaveProgress = useCallback(
+    async (item: ContentItem, positionSec: number, durationSec: number, completed: boolean) => {
+      const wasCompleted = Boolean(progressMap[item.id]?.completed);
+      const localEntry: ProgressItem = {
+        contentId: item.id,
+        positionSec: Math.max(0, Math.round(positionSec)),
+        durationSec: Math.max(0, Math.round(durationSec)),
+        completed,
+        updatedAt: new Date().toISOString(),
+      };
+
+      // Always persist progress locally so Resume & Streaks work offline too
+      setProgressMap((prev) => {
+        const next = { ...prev, [item.id]: localEntry };
+        saveJson(LOCAL_PROGRESS_KEY, next);
+        return next;
+      });
+
+      if (completed && !wasCompleted) {
+        const today = getTodayIsoDate();
+        const newStreak = prefs.lastActiveDate === today ? prefs.streakCount : prefs.streakCount + 1;
+        updatePrefs({
+          completedCount: (prefs.completedCount || 0) + 1,
+          streakCount: Math.max(1, newStreak),
+          lastActiveDate: today,
+        });
+        showToast('Session completed. Grace for the day ahead.');
+      }
+
+      if (!auth.currentUser || !navigator.onLine) return;
+      const uid = auth.currentUser.uid;
+      try {
+        await setDoc(
+          doc(db, 'users', uid, 'progress', item.id),
+          {
+            contentId: item.id,
+            positionSec: localEntry.positionSec,
+            durationSec: localEntry.durationSec,
+            completed,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+      } catch {
+        // Silent background progress sync failure
+      }
+    },
+    [progressMap, prefs.completedCount, prefs.lastActiveDate, prefs.streakCount, updatePrefs, showToast],
+  );
+
+  const handleSaveJournal = async (item: ContentItem, note: string, mood: JournalMood) => {
+    const entryId = `note_${Date.now()}`;
+    const localEntry: JournalEntry = {
+      id: entryId,
+      contentId: item.id,
+      contentTitle: item.title.slice(0, 140),
+      note: note.slice(0, 4000),
+      mood,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    setJournalEntries((prev) => {
+      const next = [localEntry, ...prev];
+      saveJson(LOCAL_JOURNAL_KEY, next);
+      return next;
+    });
+    showToast('Reflection saved privately.');
+
+    if (!user || !navigator.onLine) return;
+    const path = `users/${user.uid}/journal/${entryId}`;
+    try {
+      await setDoc(doc(db, 'users', user.uid, 'journal', entryId), {
+        id: entryId,
+        contentId: item.id,
+        contentTitle: item.title.slice(0, 140),
+        note: note.slice(0, 4000),
+        mood,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  };
+
+  const handleSaveStandaloneJournal = async (note: string, mood: JournalMood) => {
+    const entryId = `note_${Date.now()}`;
+    const localEntry: JournalEntry = {
+      id: entryId,
+      note: note.slice(0, 4000),
+      mood,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    setJournalEntries((prev) => {
+      const next = [localEntry, ...prev];
+      saveJson(LOCAL_JOURNAL_KEY, next);
+      return next;
+    });
+    showToast('Reflection saved privately.');
+
+    if (!user || !navigator.onLine) return;
+    const path = `users/${user.uid}/journal/${entryId}`;
+    try {
+      await setDoc(doc(db, 'users', user.uid, 'journal', entryId), {
+        id: entryId,
+        note: note.slice(0, 4000),
+        mood,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  };
+
+  const handleDeleteJournal = async (entryId: string) => {
+    setJournalEntries((prev) => {
+      const next = prev.filter((e) => e.id !== entryId);
+      saveJson(LOCAL_JOURNAL_KEY, next);
+      return next;
+    });
+    if (!user || !navigator.onLine) return;
+    try {
+      await deleteDoc(doc(db, 'users', user.uid, 'journal', entryId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/journal/${entryId}`);
+    }
+  };
+
+  const handleSaveQuote = useCallback(
+    (quote: Omit<SavedQuote, 'id' | 'savedAt'>) => {
+      setSavedQuotes((prev) => {
+        if (prev.some((q) => q.text === quote.text && q.sourceTitle === quote.sourceTitle)) {
+          showToast('Quote already saved.');
+          return prev;
+        }
+        const next: SavedQuote[] = [
+          { ...quote, id: `q_${Date.now()}`, savedAt: new Date().toISOString() },
+          ...prev,
+        ].slice(0, 200);
+        saveJson(LOCAL_QUOTES_KEY, next);
+        showToast('Saved to your Quotes bank.');
+        return next;
+      });
+    },
+    [showToast],
+  );
+
+  const handleDeleteQuote = useCallback((quoteId: string) => {
+    setSavedQuotes((prev) => {
+      const next = prev.filter((q) => q.id !== quoteId);
+      saveJson(LOCAL_QUOTES_KEY, next);
+      return next;
+    });
+  }, []);
+
+  // Prayer Wall CRUD
+  const handleSubmitPrayer = async (body: string, category: PrayerCategory, isAnonymous: boolean) => {
+    if (!user) return;
+    const reqId = `pr_${Date.now()}`;
+    const payload = {
+      id: reqId,
+      authorId: user.uid,
+      authorName: isAnonymous ? 'Anonymous' : (user.displayName || 'Friend').slice(0, 60),
+      isAnonymous,
+      body: body.slice(0, 1000),
+      category,
+      createdAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(doc(db, 'prayerRequests', reqId), payload);
+      setPrayerRequests((prev) => [{ ...payload, createdAt: new Date() }, ...prev]);
+      setAmenCounts((prev) => ({ ...prev, [reqId]: 0 }));
+      showToast('Prayer request shared.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `prayerRequests/${reqId}`);
+    }
+  };
+
+  const handleToggleAmen = async (requestId: string) => {
+    if (!user) return;
+    const already = Boolean(myAmens[requestId]);
+    try {
+      if (already) {
+        await deleteDoc(doc(db, 'prayerRequests', requestId, 'amens', user.uid));
+        setMyAmens((prev) => ({ ...prev, [requestId]: false }));
+        setAmenCounts((prev) => ({ ...prev, [requestId]: Math.max(0, (prev[requestId] || 1) - 1) }));
+      } else {
+        await setDoc(doc(db, 'prayerRequests', requestId, 'amens', user.uid), {
+          userId: user.uid,
+          createdAt: serverTimestamp(),
+        });
+        setMyAmens((prev) => ({ ...prev, [requestId]: true }));
+        setAmenCounts((prev) => ({ ...prev, [requestId]: (prev[requestId] || 0) + 1 }));
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `prayerRequests/${requestId}/amens/${user.uid}`);
+    }
+  };
+
+  const handleDeletePrayer = async (requestId: string) => {
+    try {
+      await deleteDoc(doc(db, 'prayerRequests', requestId));
+      setPrayerRequests((prev) => prev.filter((r) => r.id !== requestId));
+      showToast('Prayer request removed.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `prayerRequests/${requestId}`);
+    }
+  };
+
+  // Owner CRUD
+  const handleSaveContentItem = async (
+    item: Omit<ContentItem, 'createdAt' | 'updatedAt'>,
+    isNew: boolean,
+  ) => {
+    if (!user || !isOwner) return;
+    const docRef = doc(db, 'content', item.id);
+    try {
+      if (isNew) {
+        const cleanItem = { ...item };
+        delete cleanItem.isBuiltInOffline;
+        await setDoc(docRef, {
+          ...cleanItem,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const updatePayload: Record<string, unknown> = {
+          title: item.title,
+          subtitle: item.subtitle || '',
+          category: item.category,
+          publishDate: item.publishDate,
+          speaker: item.speaker || '',
+          scriptureRef: item.scriptureRef || '',
+          summary: item.summary || '',
+          durationSec: item.durationSec,
+          mediaType: item.mediaType,
+          mediaUrl: item.mediaUrl || '',
+          downloadUrl: item.downloadUrl || '',
+          coverImageUrl: item.coverImageUrl || '',
+          fileName: item.fileName || '',
+          fileSizeBytes: item.fileSizeBytes || 0,
+          mimeType: item.mimeType || '',
+          cues: item.cues || [],
+          ambientPreset: item.ambientPreset || 'none',
+          published: item.published,
+          featured: Boolean(item.featured),
+          updatedAt: serverTimestamp(),
+        };
+        await updateDoc(docRef, updatePayload);
+      }
+      await fetchContent(true);
+      showToast(isNew ? 'Content published!' : 'Changes saved.');
+    } catch (err) {
+      handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, `content/${item.id}`);
+    }
+  };
+
+  const handleDeleteContentItem = async (item: ContentItem) => {
+    if (!user || !isOwner) return;
+    try {
+      await deleteDoc(doc(db, 'content', item.id));
+      // Best-effort cleanup of uploaded local media file
+      if (item.mediaUrl?.startsWith('/api/media/')) {
+        const token = await user.getIdToken();
+        const serverFile = item.mediaUrl.replace('/api/media/', '');
+        void fetch(`/api/media/${encodeURIComponent(serverFile)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => undefined);
+      }
+      setContentItems((prev) => prev.filter((c) => c.id !== item.id));
+      if (activeSession?.id === item.id) {
+        setActiveSession(null);
+        setPlayerOpen(false);
+      }
+      showToast('Item deleted.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `content/${item.id}`);
+    }
+  };
+
+  const handleTogglePublish = async (item: ContentItem) => {
+    if (!user || !isOwner) return;
+    try {
+      await updateDoc(doc(db, 'content', item.id), {
+        published: !item.published,
+        updatedAt: serverTimestamp(),
+      });
+      setContentItems((prev) =>
+        prev.map((c) => (c.id === item.id ? { ...c, published: !c.published } : c)),
+      );
+      showToast(item.published ? 'Moved to drafts.' : 'Published live.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `content/${item.id}`);
+    }
+  };
+
+  const handleLoadTemplateStarters = async () => {
+    if (!user || !isOwner) return;
+    const starters = buildSampleTemplateItems(user.uid);
+    for (const starter of starters) {
+      if (contentItems.some((c) => c.id === starter.id)) continue;
+      await setDoc(doc(db, 'content', starter.id), {
+        ...starter,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await fetchContent(true);
+    showToast('Template starter slots added.');
+  };
+
+  const handleSaveAppSettings = async (settings: Omit<AppSettings, 'updatedAt' | 'updatedBy'>) => {
+    if (!user || !isOwner) return;
+    try {
+      await setDoc(doc(db, 'appConfig', 'settings'), {
+        ...settings,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+      setAppSettings(settings);
+      showToast('Template branding saved.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'appConfig/settings');
+    }
+  };
+
+  // Filtered library list: always falls back to built-in offline template items so the APK never opens empty
+  const liveVisibleItems = useMemo(
+    () => (isOwner ? contentItems : contentItems.filter((c) => c.published)),
+    [contentItems, isOwner],
+  );
+
+  const usingOfflineFallback = liveVisibleItems.length === 0;
+
+  const visibleItems = useMemo(() => {
+    if (liveVisibleItems.length > 0) return liveVisibleItems;
+    const cachedItems = offlineRecords.map((r) => r.item);
+    if (cachedItems.length === 0) return builtInOfflineItems;
+    const cachedIds = new Set(cachedItems.map((c) => c.id));
+    return [...cachedItems, ...builtInOfflineItems.filter((b) => !cachedIds.has(b.id))];
+  }, [liveVisibleItems, offlineRecords, builtInOfflineItems]);
+
+  const featuredSession = useMemo(
+    () => visibleItems.find((i) => i.featured && i.published) || visibleItems.find((i) => i.published) || null,
+    [visibleItems],
+  );
+
+  const resumeSession = useMemo(() => {
+    const candidates = visibleItems
+      .map((item) => ({ item, prog: progressMap[item.id] }))
+      .filter(({ prog }) => prog && !prog.completed && prog.positionSec > 5);
+    return candidates[0] || null;
+  }, [visibleItems, progressMap]);
+
+  const weekDates = useMemo(() => getWeekDates(), []);
+
+  const filteredLibrary = useMemo(() => {
+    return visibleItems.filter((item) => {
+      if (libraryCategory !== 'all' && item.category !== libraryCategory) return false;
+      if (libraryMediaFilter !== 'all' && item.mediaType !== libraryMediaFilter) return false;
+      if (librarySearch.trim()) {
+        const q = librarySearch.trim().toLowerCase();
+        const hay = `${item.title} ${item.subtitle || ''} ${item.scriptureRef || ''} ${item.speaker || ''} ${item.summary || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [visibleItems, libraryCategory, libraryMediaFilter, librarySearch]);
+
+  const offlineIds = useMemo(
+    () => new Set(offlineRecords.map((r) => r.item.id)),
+    [offlineRecords],
+  );
+  const offlineBytes = useMemo(
+    () => offlineRecords.reduce((sum, r) => sum + (r.sizeBytes || 0), 0),
+    [offlineRecords],
+  );
+
+  const bookmarkedItems = useMemo(() => {
+    const ids = new Set(Object.keys(bookmarks));
+    return visibleItems.filter((item) => ids.has(item.id));
+  }, [bookmarks, visibleItems]);
+
+  const openSession = (item: ContentItem) => {
+    setActiveSession(item);
+    setPlayerOpen(true);
+  };
+
+  const playNextPrev = (dir: 1 | -1) => {
+    if (!activeSession || !visibleItems.length) return;
+    const idx = visibleItems.findIndex((i) => i.id === activeSession.id);
+    if (idx === -1) return;
+    const nextIdx = (idx + dir + visibleItems.length) % visibleItems.length;
+    setActiveSession(visibleItems[nextIdx]);
+  };
+
+  const navItems: { id: AppView; label: string; Icon: typeof Home }[] = [
+    { id: 'today', label: 'Today', Icon: Home },
+    { id: 'library', label: 'Library', Icon: BookOpen },
+    { id: 'prayer', label: 'Prayer', Icon: Heart },
+    { id: 'downloads', label: 'Saved', Icon: HardDriveDownload },
+    { id: 'studio', label: 'Studio', Icon: Upload },
+  ];
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#f8fafd] dark:bg-[#111318] text-[#1f1f1f] dark:text-[#e3e3e3]">
+      {/* Desktop & Mobile Top Navigation Bar (Strict 3-zone Top Bar Contract) */}
+      <header className="sticky top-0 z-30 h-14 md:h-16 bg-white/88 dark:bg-[#14171d]/88 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
+          {/* Zone 1: Single-line brand wordmark */}
+          <button
+            onClick={() => setActiveView('today')}
+            className="font-display text-lg font-bold tracking-tight text-[#1f1f1f] dark:text-white whitespace-nowrap shrink-0"
+          >
+            {appSettings.appName || 'Selah'}
+          </button>
+
+          {/* Zone 2: 5 concise single-line nav links (desktop) */}
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+            {navItems.map(({ id, label }) => {
+              const active = activeView === id;
+              return (
+                <button
+                  key={id}
+                  onClick={() => setActiveView(id)}
+                  className={`relative py-1 transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'text-[var(--accent)] font-semibold'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-[#1f1f1f] dark:hover:text-white'
+                  }`}
+                >
+                  {label}
+                  {active && (
+                    <motion.span
+                      layoutId="nav-underline"
+                      className="absolute left-0 right-0 -bottom-[19px] h-[2.5px] rounded-full bg-[var(--accent)]"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: Primary action */}
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton appName={appSettings.appName} compact />
+            <button
+              onClick={() => setActiveView('settings')}
+              className={`rounded-full px-4 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'settings'
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              Settings
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Canvas */}
+      <main className={`flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 ${activeSession && !playerOpen ? 'pb-36 md:pb-24' : 'pb-24 md:pb-12'}`}>
+        {/* Offline status notice (only shown when genuinely offline) */}
+        {!isOnline && (
+          <div className="mb-5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+            <WifiOff className="h-4 w-4 shrink-0" />
+            Offline mode — built-in template sessions, journal, quotes, Examen, and saved downloads remain available.
+          </div>
+        )}
+
+        {/* Owner announcement banner */}
+        {appSettings.announcement && activeView === 'today' && (
+          <div className="mb-5 rounded-2xl bg-[var(--accent-soft)] px-4 py-3 text-sm text-[var(--accent-soft-fg)]">
+            {appSettings.announcement}
+          </div>
+        )}
+
+        {authError && (
+          <div className="mb-5 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 px-4 py-3 text-xs text-red-700 dark:text-red-300">
+            {authError}
+          </div>
+        )}
+
+        <AnimatePresence mode="wait">
+          {/* TODAY VIEW */}
+          {activeView === 'today' && (
+            <motion.div
+              key="today"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-8 sm:space-y-10"
+            >
+              {/* 7-Day Horizontal Rhythm Scroller */}
+              <section className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar pb-1">
+                {weekDates.map((day) => {
+                  const isSelected = selectedDateIso === day.iso;
+                  return (
+                    <button
+                      key={day.iso}
+                      onClick={() => setSelectedDateIso(day.iso)}
+                      className={`flex-1 min-w-[52px] rounded-2xl py-2.5 px-2 text-center transition-all border ${
+                        isSelected
+                          ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] shadow-sm'
+                          : 'bg-white dark:bg-[#1a1d24] border-slate-200/80 dark:border-slate-800/80 text-slate-700 dark:text-slate-300 hover:border-[var(--accent)]/50'
+                      }`}
+                    >
+                      <span className={`block text-[10px] font-medium uppercase tracking-wide ${isSelected ? 'opacity-90' : 'text-slate-500 dark:text-slate-400'}`}>
+                        {day.dayShort}
+                      </span>
+                      <span className="mt-0.5 block font-display text-base font-semibold tabular-nums">
+                        {day.dayNum}
+                      </span>
+                      {day.isToday && (
+                        <span className={`mx-auto mt-1 block h-1 w-1 rounded-full ${isSelected ? 'bg-white' : 'bg-[var(--accent)]'}`} />
+                      )}
+                    </button>
+                  );
+                })}
+              </section>
+
+              {/* Hero Split (2-column balanced layout) */}
+              <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+                <div className="lg:col-span-6 rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-6 sm:p-8 lg:p-10 flex flex-col justify-between">
+                  <div>
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      {getGreeting()} · {formatDisplayDate(selectedDateIso)}
+                      {usingOfflineFallback ? ' · Offline template library' : ''}
+                    </p>
+                    <h1 className="mt-3 font-display text-3xl sm:text-4xl font-semibold tracking-tight leading-[1.15] text-balance">
+                      {featuredSession ? featuredSession.title : appSettings.tagline || 'Daily guided audio, scripture & stillness'}
+                    </h1>
+                    <p className="mt-3 text-sm sm:text-base leading-relaxed text-slate-600 dark:text-slate-300 max-w-xl">
+                      {featuredSession
+                        ? featuredSession.summary || featuredSession.subtitle || appSettings.welcomeMessage
+                        : appSettings.welcomeMessage}
+                    </p>
+                  </div>
+
+                  <div className="mt-7 flex flex-wrap items-center gap-3">
+                    {featuredSession ? (
+                      <button
+                        onClick={() => openSession(featuredSession)}
+                        className="inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-6 py-3 text-sm font-medium text-[var(--accent-fg)] shadow-sm hover:bg-[var(--accent-hover)] active:scale-[0.98] transition-all"
+                      >
+                        <Play className="h-4 w-4 fill-current" />
+                        Begin Today’s Session
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => setActiveView('studio')}
+                        className="inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-6 py-3 text-sm font-medium text-[var(--accent-fg)] shadow-sm hover:bg-[var(--accent-hover)] active:scale-[0.98] transition-all"
+                      >
+                        <Upload className="h-4 w-4" />
+                        Open Owner Studio
+                      </button>
+                    )}
+
+                    <button
+                      onClick={() => setActiveView('library')}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-5 py-3 text-sm font-medium transition-colors"
+                    >
+                      Explore Library
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="lg:col-span-6 relative rounded-3xl overflow-hidden min-h-[260px] lg:min-h-[360px] bg-slate-200 dark:bg-slate-800">
+                  <SafeImage
+                    src={featuredSession?.coverImageUrl || GENERATED_IMAGES.hero}
+                    alt={featuredSession?.title || appSettings.appName}
+                    category={featuredSession?.category || 'meditation'}
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
+                  <div className="absolute bottom-5 left-5 right-5 flex items-end justify-between gap-4 text-white">
+                    <div className="min-w-0">
+                      <p className="text-xs opacity-90">
+                        {featuredSession
+                          ? `${CATEGORY_MAP[featuredSession.category].label}${featuredSession.scriptureRef ? ` · ${featuredSession.scriptureRef}` : ''}`
+                          : `${appSettings.organization || 'Template Sanctuary'}`}
+                      </p>
+                      <p className="mt-1 font-display text-lg font-semibold truncate">
+                        {featuredSession ? featuredSession.speaker || 'Text aligned with audio' : 'Synced Text & Audio Ready'}
+                      </p>
+                    </div>
+                    {featuredSession && featuredSession.durationSec > 0 && (
+                      <span className="text-xs font-mono tabular-nums bg-black/45 backdrop-blur-sm px-3 py-1.5 rounded-full shrink-0">
+                        {formatTime(featuredSession.durationSec)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* Continue Listening Resume Banner */}
+              {resumeSession && (
+                <section className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-4 sm:p-5 flex items-center gap-4">
+                  <SafeImage
+                    src={resumeSession.item.coverImageUrl || CATEGORY_MAP[resumeSession.item.category].defaultCover}
+                    alt={resumeSession.item.title}
+                    category={resumeSession.item.category}
+                    className="h-14 w-20 rounded-2xl object-cover shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs text-[var(--accent)] font-medium flex items-center gap-1.5">
+                      <Clock className="h-3.5 w-3.5" />
+                      Continue listening · {formatTime(resumeSession.prog.positionSec)} left off
+                    </p>
+                    <h2 className="mt-0.5 font-display text-sm sm:text-base font-semibold truncate">
+                      {resumeSession.item.title}
+                    </h2>
+                  </div>
+                  <button
+                    onClick={() => openSession(resumeSession.item)}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-medium text-[var(--accent-fg)] shrink-0 hover:bg-[var(--accent-hover)] transition-colors"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    Resume
+                  </button>
+                </section>
+              )}
+
+              {/* Prayer-Hour Quick Launch Row */}
+              <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                {[
+                  {
+                    label: 'Morning Stillness',
+                    sub: 'Guided meditation',
+                    Icon: Sunrise,
+                    onClick: () => {
+                      const target = visibleItems.find((i) => i.category === 'meditation') || visibleItems[0];
+                      if (target) openSession(target);
+                      else setActiveView('library');
+                    },
+                  },
+                  {
+                    label: 'Midday Prayer',
+                    sub: 'Breath & liturgy',
+                    Icon: Sun,
+                    onClick: () => {
+                      const target = visibleItems.find((i) => i.category === 'prayer') || visibleItems[0];
+                      if (target) openSession(target);
+                      else setActiveView('prayer');
+                    },
+                  },
+                  {
+                    label: 'Daily Examen',
+                    sub: '5-step evening review',
+                    Icon: Sunset,
+                    onClick: () => setActiveView('prayer'),
+                  },
+                  {
+                    label: 'Quotes & Notes',
+                    sub: `${savedQuotes.length} quotes · ${journalEntries.length} notes`,
+                    Icon: Quote,
+                    onClick: () => setActiveView('prayer'),
+                  },
+                ].map(({ label, sub, Icon, onClick }) => (
+                  <button
+                    key={label}
+                    onClick={onClick}
+                    className="text-left rounded-2xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-4 hover:border-[var(--accent)]/60 transition-colors flex items-start gap-3"
+                  >
+                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] shrink-0">
+                      <Icon className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block font-display text-sm font-semibold truncate">{label}</span>
+                      <span className="block text-xs text-slate-500 dark:text-slate-400 truncate">{sub}</span>
+                    </span>
+                  </button>
+                ))}
+              </section>
+
+              {/* Calm Daily Stats Strip */}
+              <section className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+                {[
+                  { label: 'Sessions Available', value: visibleItems.length },
+                  { label: 'Completed', value: prefs.completedCount || 0 },
+                  { label: 'Day Streak', value: prefs.streakCount || 0 },
+                  { label: 'Saved Offline', value: offlineRecords.length },
+                ].map((stat) => (
+                  <div
+                    key={stat.label}
+                    className="rounded-2xl bg-white dark:bg-[#1a1d24] border border-slate-200/70 dark:border-slate-800/70 px-5 py-4"
+                  >
+                    <p className="text-2xl font-display font-semibold tabular-nums">{stat.value}</p>
+                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{stat.label}</p>
+                  </div>
+                ))}
+              </section>
+
+              {/* 8 Daily Template Categories */}
+              <section className="space-y-4">
+                <div className="flex items-end justify-between gap-4">
+                  <div>
+                    <h2 className="font-display text-xl sm:text-2xl font-semibold tracking-tight">
+                      Daily Content Channels
+                    </h2>
+                    <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                      Every format ready to upload, align with text, play, and download.
+                    </p>
+                  </div>
+                  {isOwner && visibleItems.length === 0 && (
+                    <button
+                      onClick={() => void handleLoadTemplateStarters()}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:underline whitespace-nowrap shrink-0"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Load 8 Starter Slots
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {CATEGORIES.map((cat) => {
+                    const count = visibleItems.filter((i) => i.category === cat.id).length;
+                    const Icon = getCategoryIcon(cat.id);
+                    return (
+                      <button
+                        key={cat.id}
+                        onClick={() => {
+                          setLibraryCategory(cat.id);
+                          setActiveView('library');
+                        }}
+                        className="group text-left rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 overflow-hidden hover:border-[var(--accent)]/60 transition-all"
+                      >
+                        <div className="relative aspect-[16/9] overflow-hidden bg-slate-100 dark:bg-slate-800">
+                          <SafeImage
+                            src={cat.defaultCover}
+                            alt={cat.label}
+                            category={cat.id}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+                          <div className="absolute bottom-2.5 left-3 flex items-center gap-1.5 text-white text-xs font-medium">
+                            <Icon className="h-3.5 w-3.5" />
+                            <span className="tabular-nums">{count} {count === 1 ? 'item' : 'items'}</span>
+                          </div>
+                        </div>
+                        <div className="p-4">
+                          <h3 className="font-display text-sm font-semibold">{cat.label}</h3>
+                          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                            {cat.description}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Recent Daily Queue */}
+              {visibleItems.length > 0 && (
+                <section className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-display text-xl sm:text-2xl font-semibold tracking-tight">
+                      Latest Daily Sessions
+                    </h2>
+                    <button
+                      onClick={() => {
+                        setLibraryCategory('all');
+                        setActiveView('library');
+                      }}
+                      className="text-xs font-medium text-[var(--accent)] hover:underline"
+                    >
+                      View all
+                    </button>
+                  </div>
+
+                  <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 divide-y divide-slate-100 dark:divide-slate-800">
+                    {visibleItems.slice(0, 8).map((item) => {
+                      const cat = CATEGORY_MAP[item.category];
+                      const done = Boolean(progressMap[item.id]?.completed);
+                      const saved = offlineIds.has(item.id);
+                      return (
+                        <div
+                          key={item.id}
+                          className="flex items-center gap-3 sm:gap-4 p-3.5 sm:p-4 hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors"
+                        >
+                          <button
+                            onClick={() => openSession(item)}
+                            className="relative h-14 w-20 rounded-xl overflow-hidden shrink-0 bg-slate-200 dark:bg-slate-800 group"
+                            aria-label={`Play ${item.title}`}
+                          >
+                            <SafeImage
+                              src={item.coverImageUrl || cat.defaultCover}
+                              alt={item.title}
+                              category={item.category}
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-90 group-hover:opacity-100 transition-opacity">
+                              <Play className="h-5 w-5 text-white fill-white" />
+                            </span>
+                          </button>
+
+                          <button
+                            onClick={() => openSession(item)}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                              <span className="text-[var(--accent)] font-medium">{cat.shortLabel}</span>
+                              {item.scriptureRef ? ` · ${item.scriptureRef}` : ''}
+                              {item.durationSec > 0 ? ` · ${formatTime(item.durationSec)}` : ''}
+                              {item.cues && item.cues.length > 0 ? ` · Synced text` : ''}
+                            </p>
+                            <h3 className="mt-0.5 text-sm sm:text-base font-medium truncate">
+                              {item.title}
+                            </h3>
+                          </button>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {done && <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 mr-1" />}
+                            <button
+                              onClick={() => void handleToggleOffline(item)}
+                              className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
+                                saved
+                                  ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                                  : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500'
+                              }`}
+                              title={saved ? 'Saved offline' : 'Save for offline listening'}
+                              aria-label="Toggle offline download"
+                            >
+                              <Download className="h-4 w-4" />
+                            </button>
+                            <button
+                              onClick={() => void handleToggleBookmark(item)}
+                              className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 transition-colors"
+                              aria-label="Toggle bookmark"
+                            >
+                              {bookmarks[item.id] ? (
+                                <BookmarkCheck className="h-4 w-4 text-[var(--accent)]" />
+                              ) : (
+                                <Bookmark className="h-4 w-4" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* Empty state notice when no owner uploads yet */}
+              {!loadingContent && visibleItems.length === 0 && (
+                <section className="rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-8 sm:p-10 text-center">
+                  <h2 className="font-display text-lg font-semibold">This Template Is Ready for Your Content</h2>
+                  <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 max-w-lg mx-auto">
+                    Open the Owner Studio to upload your first audio meditation, Bible reading, gospel song, Christian video, or PDF resource — or load the 8 starter template items to preview synced playback right away.
+                  </p>
+                  <button
+                    onClick={() => setActiveView('studio')}
+                    className="mt-5 inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-6 py-2.5 text-sm font-medium text-[var(--accent-fg)]"
+                  >
+                    <Upload className="h-4 w-4" />
+                    Go to Owner Studio
+                  </button>
+                </section>
+              )}
+            </motion.div>
+          )}
+
+          {/* LIBRARY VIEW */}
+          {activeView === 'library' && (
+            <motion.div
+              key="library"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-6"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+                <div>
+                  <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight">
+                    Content Library
+                  </h1>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    Search, stream, read with synced audio, or download any resource.
+                  </p>
+                </div>
+
+                {/* Search Input */}
+                <div className="relative w-full sm:w-80">
+                  <Search className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={librarySearch}
+                    onChange={(e) => setLibrarySearch(e.target.value)}
+                    placeholder="Search title, scripture, speaker..."
+                    className="w-full rounded-full bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 pl-10 pr-4 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Category Filter Bar */}
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                <button
+                  onClick={() => setLibraryCategory('all')}
+                  className={`rounded-full px-4 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
+                    libraryCategory === 'all'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  All Channels
+                </button>
+                {CATEGORIES.map((c) => (
+                  <button
+                    key={c.id}
+                    onClick={() => setLibraryCategory(c.id)}
+                    className={`rounded-full px-4 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
+                      libraryCategory === c.id
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {c.shortLabel}
+                  </button>
+                ))}
+              </div>
+
+              {/* Media Type Segmented Filter */}
+              <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800/70 rounded-xl w-fit">
+                {(['all', 'audio', 'video', 'document'] as const).map((mt) => (
+                  <button
+                    key={mt}
+                    onClick={() => setLibraryMediaFilter(mt)}
+                    className={`px-3.5 py-1.5 text-xs font-medium rounded-lg capitalize transition-colors ${
+                      libraryMediaFilter === mt
+                        ? 'bg-white dark:bg-[#1c212b] text-[#1f1f1f] dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {mt === 'document' ? 'Resources' : mt}
+                  </button>
+                ))}
+              </div>
+
+              {/* Grid of Content Cards */}
+              {filteredLibrary.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                  {filteredLibrary.map((item) => {
+                    const cat = CATEGORY_MAP[item.category];
+                    const saved = offlineIds.has(item.id);
+                    return (
+                      <article
+                        key={item.id}
+                        className="group rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 overflow-hidden flex flex-col hover:border-[var(--accent)]/60 transition-colors"
+                      >
+                        <button
+                          onClick={() => openSession(item)}
+                          className="relative aspect-[16/10] w-full overflow-hidden bg-slate-100 dark:bg-slate-800"
+                        >
+                          <SafeImage
+                            src={item.coverImageUrl || cat.defaultCover}
+                            alt={item.title}
+                            category={item.category}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent" />
+                          <span className="absolute bottom-3 right-3 flex h-10 w-10 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow-sm group-hover:scale-105 transition-transform">
+                            <Play className="h-4 w-4 fill-current ml-0.5" />
+                          </span>
+                          {item.durationSec > 0 && (
+                            <span className="absolute bottom-3 left-3 text-[11px] font-mono tabular-nums text-white bg-black/45 backdrop-blur-sm px-2.5 py-1 rounded-full">
+                              {formatTime(item.durationSec)}
+                            </span>
+                          )}
+                        </button>
+
+                        <div className="p-5 flex-1 flex flex-col justify-between gap-4">
+                          <div>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              <span className="text-[var(--accent)] font-medium">{cat.shortLabel}</span>
+                              <span> · </span>
+                              <span>{item.publishDate}</span>
+                              {item.cues && item.cues.length > 0 && (
+                                <>
+                                  <span> · </span>
+                                  <span>{item.cues.length} synced lines</span>
+                                </>
+                              )}
+                            </p>
+                            <button
+                              onClick={() => openSession(item)}
+                              className="mt-1.5 text-left block w-full"
+                            >
+                              <h3 className="font-display text-base font-semibold leading-snug line-clamp-2 hover:text-[var(--accent)] transition-colors">
+                                {item.title}
+                              </h3>
+                            </button>
+                            {item.scriptureRef && (
+                              <p className="mt-1 text-xs font-medium text-slate-600 dark:text-slate-300">
+                                {item.scriptureRef}
+                              </p>
+                            )}
+                            {item.summary && (
+                              <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400 line-clamp-2">
+                                {item.summary}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800">
+                            <button
+                              onClick={() => void handleToggleOffline(item)}
+                              className={`inline-flex items-center gap-1.5 text-xs font-medium transition-colors ${
+                                saved ? 'text-[var(--accent)]' : 'text-slate-500 hover:text-[#1f1f1f] dark:hover:text-white'
+                              }`}
+                            >
+                              {saved ? <CheckCircle2 className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+                              {saved ? 'Saved offline' : 'Save offline'}
+                            </button>
+                            <div className="flex items-center gap-2">
+                              {item.downloadUrl && isValidSafeHref(item.downloadUrl) && (
+                                <a
+                                  href={resolveMediaUrl(item.downloadUrl, prefs.backendBaseUrl)}
+                                  download={item.fileName || undefined}
+                                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[var(--accent)]"
+                                  title="Download file"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                  File
+                                </a>
+                              )}
+                              <button
+                                onClick={() => void handleToggleBookmark(item)}
+                                className="p-1 text-slate-500 hover:text-[var(--accent)]"
+                                aria-label="Bookmark"
+                              >
+                                {bookmarks[item.id] ? (
+                                  <BookmarkCheck className="h-4 w-4 text-[var(--accent)]" />
+                                ) : (
+                                  <Bookmark className="h-4 w-4" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center">
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    {loadingContent
+                      ? 'Loading library...'
+                      : 'No matching items found in this filter.'}
+                  </p>
+                </div>
+              )}
+            </motion.div>
+          )}
+
+          {/* PRAYER & JOURNAL VIEW */}
+          {activeView === 'prayer' && (
+            <motion.div
+              key="prayer"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <PrayerAndJournalView
+                isSignedIn={Boolean(user)}
+                isOwner={isOwner}
+                currentUid={user?.uid}
+                onSignIn={() => void handleSignIn()}
+                prayerRequests={prayerRequests}
+                amenCounts={amenCounts}
+                myAmens={myAmens}
+                onSubmitPrayer={handleSubmitPrayer}
+                onToggleAmen={handleToggleAmen}
+                onDeletePrayer={handleDeletePrayer}
+                journalEntries={journalEntries}
+                onSaveStandaloneJournal={handleSaveStandaloneJournal}
+                onDeleteJournal={handleDeleteJournal}
+                savedQuotes={savedQuotes}
+                onDeleteQuote={handleDeleteQuote}
+              />
+            </motion.div>
+          )}
+
+          {/* SAVED / OFFLINE DOWNLOADS VIEW */}
+          {activeView === 'downloads' && (
+            <motion.div
+              key="downloads"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="space-y-6"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+                <div>
+                  <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight">
+                    Saved & Offline
+                  </h1>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 tabular-nums">
+                    {offlineRecords.length} offline sessions{offlineBytes > 0 ? ` · ${formatBytes(offlineBytes)} cached` : ''} · {bookmarkedItems.length} bookmarks
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800/70 rounded-xl w-fit">
+                  <button
+                    onClick={() => setSavedSubTab('offline')}
+                    className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors ${
+                      savedSubTab === 'offline' ? 'bg-white dark:bg-[#1c212b] shadow-sm' : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Offline ({offlineRecords.length})
+                  </button>
+                  <button
+                    onClick={() => setSavedSubTab('bookmarks')}
+                    className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors ${
+                      savedSubTab === 'bookmarks' ? 'bg-white dark:bg-[#1c212b] shadow-sm' : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Bookmarks ({bookmarkedItems.length})
+                  </button>
+                </div>
+              </div>
+
+              {savedSubTab === 'offline' && (
+                offlineRecords.length > 0 ? (
+                  <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+                    {offlineRecords.map((rec) => {
+                      const cat = CATEGORY_MAP[rec.item.category];
+                      return (
+                        <div key={rec.item.id} className="flex items-center gap-4 p-4">
+                          <SafeImage
+                            src={rec.item.coverImageUrl || cat.defaultCover}
+                            alt={rec.item.title}
+                            category={rec.item.category}
+                            className="h-14 w-20 rounded-xl object-cover shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs text-slate-500">
+                              {cat.shortLabel} · {formatBytes(rec.sizeBytes) || 'Saved'}
+                            </p>
+                            <h3 className="font-medium truncate">{rec.item.title}</h3>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              onClick={() => openSession(rec.item)}
+                              className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)]"
+                            >
+                              Play
+                            </button>
+                            <button
+                              onClick={() => void handleToggleOffline(rec.item)}
+                              className="p-2 text-slate-400 hover:text-red-500 transition-colors"
+                              aria-label="Remove offline copy"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center text-sm text-slate-500">
+                    No sessions saved offline yet. Tap <strong>Save offline</strong> on any audio, video, or resource to play it without internet on Android.
+                  </div>
+                )
+              )}
+
+              {savedSubTab === 'bookmarks' && (
+                bookmarkedItems.length > 0 ? (
+                  <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+                    {bookmarkedItems.map((item) => {
+                      const cat = CATEGORY_MAP[item.category];
+                      return (
+                        <div key={item.id} className="flex items-center gap-4 p-4">
+                          <SafeImage
+                            src={item.coverImageUrl || cat.defaultCover}
+                            alt={item.title}
+                            category={item.category}
+                            className="h-14 w-20 rounded-xl object-cover shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs text-slate-500">{cat.shortLabel} · {item.publishDate}</p>
+                            <h3 className="font-medium truncate">{item.title}</h3>
+                          </div>
+                          <button
+                            onClick={() => openSession(item)}
+                            className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)]"
+                          >
+                            Open
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center text-sm text-slate-500">
+                    {user
+                      ? 'No bookmarks yet. Tap the bookmark icon on any session to save it here.'
+                      : 'Sign in with Google from Settings to sync your bookmarks across devices.'}
+                  </div>
+                )
+              )}
+            </motion.div>
+          )}
+
+          {/* OWNER STUDIO VIEW */}
+          {activeView === 'studio' && (
+            <motion.div
+              key="studio"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <OwnerStudioView
+                isSignedIn={Boolean(user)}
+                isOwner={isOwner}
+                userEmail={user?.email}
+                ownerEmail={OWNER_EMAIL}
+                onSignIn={() => void handleSignIn()}
+                items={contentItems}
+                appSettings={appSettings}
+                onSaveItem={handleSaveContentItem}
+                onDeleteItem={handleDeleteContentItem}
+                onTogglePublish={handleTogglePublish}
+                onLoadTemplateStarters={handleLoadTemplateStarters}
+                onSaveAppSettings={handleSaveAppSettings}
+              />
+            </motion.div>
+          )}
+
+          {/* SETTINGS VIEW */}
+          {activeView === 'settings' && (
+            <motion.div
+              key="settings"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <SettingsView
+                prefs={prefs}
+                onUpdatePrefs={updatePrefs}
+                appSettings={appSettings}
+                offlineCount={offlineRecords.length}
+                offlineBytes={offlineBytes}
+                onClearOffline={handleClearOffline}
+                isSignedIn={Boolean(user)}
+                userEmail={user?.email}
+                userName={user?.displayName}
+                isOwner={isOwner}
+                onSignIn={() => void handleSignIn()}
+                onSignOut={() => void handleSignOut()}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </main>
+
+      {/* Minimized Floating Audio Mini-Player */}
+      <AnimatePresence>
+        {activeSession && !playerOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            className="fixed bottom-16 md:bottom-4 left-3 right-3 md:left-auto md:right-6 md:w-96 z-40 rounded-2xl bg-white/95 dark:bg-[#1c2028]/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 shadow-lg overflow-hidden"
+          >
+            <div className="h-[3px] w-full bg-slate-200/70 dark:bg-slate-700/70">
+              <div
+                className="h-full bg-[var(--accent)] transition-[width] duration-150"
+                style={{
+                  width: `${miniMeta.duration > 0 ? Math.min(100, (miniMeta.currentTime / miniMeta.duration) * 100) : 0}%`,
+                }}
+              />
+            </div>
+            <div className="flex items-center gap-3 p-2.5">
+              <button
+                onClick={() => setPlayerOpen(true)}
+                className="flex items-center gap-3 min-w-0 flex-1 text-left"
+              >
+                <SafeImage
+                  src={activeSession.coverImageUrl || CATEGORY_MAP[activeSession.category].defaultCover}
+                  alt={activeSession.title}
+                  category={activeSession.category}
+                  className="h-11 w-11 rounded-xl object-cover shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold truncate">{activeSession.title}</p>
+                  <p className="text-[11px] text-slate-500 tabular-nums truncate">
+                    {formatTime(miniMeta.currentTime)} / {formatTime(miniMeta.duration)}
+                  </p>
+                </div>
+              </button>
+              <button
+                onClick={() => setToggleSignal((s) => s + 1)}
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shrink-0"
+                aria-label={miniMeta.isPlaying ? 'Pause' : 'Play'}
+              >
+                {miniMeta.isPlaying ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current ml-0.5" />}
+              </button>
+              <button
+                onClick={() => setActiveSession(null)}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                aria-label="Close player"
+              >
+                ×
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Mobile Fixed Bottom Navigation Bar (respects thumb zone & <= 15% sticky cap) */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-15 bg-white/92 dark:bg-[#14171d]/92 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800/80 pb-safe">
+        <div className="grid grid-cols-5 h-full items-center">
+          {navItems.map(({ id, label, Icon }) => {
+            const active = activeView === id;
+            return (
+              <button
+                key={id}
+                onClick={() => setActiveView(id)}
+                className={`flex flex-col items-center justify-center h-full transition-colors ${
+                  active ? 'text-[var(--accent)]' : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Icon className="h-5 w-5" />
+                <span className="text-[10px] font-medium mt-0.5">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Toast Feedback */}
+      <AnimatePresence>
+        {toastMsg && (
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 16 }}
+            className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-5 py-2.5 text-xs font-medium shadow-lg whitespace-nowrap"
+          >
+            {toastMsg}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Full-Screen Synced Audio-Text Session Player */}
+      {activeSession && (
+        <SessionPlayerModal
+          item={activeSession}
+          queueItems={visibleItems}
+          onSelectQueueItem={openSession}
+          isOpen={playerOpen}
+          onMinimize={() => setPlayerOpen(false)}
+          onClose={() => {
+            setPlayerOpen(false);
+            setActiveSession(null);
+          }}
+          prefs={prefs}
+          onUpdatePrefs={updatePrefs}
+          isBookmarked={Boolean(bookmarks[activeSession.id])}
+          onToggleBookmark={(item) => void handleToggleBookmark(item)}
+          isSavedOffline={offlineIds.has(activeSession.id)}
+          onToggleOffline={(item) => void handleToggleOffline(item)}
+          isCompleted={Boolean(progressMap[activeSession.id]?.completed)}
+          initialPositionSec={progressMap[activeSession.id]?.positionSec || 0}
+          onSaveProgress={(item, pos, dur, done) => void handleSaveProgress(item, pos, dur, done)}
+          onSaveJournal={handleSaveJournal}
+          onSaveQuote={handleSaveQuote}
+          onNext={() => playNextPrev(1)}
+          onPrev={() => playNextPrev(-1)}
+          isSignedIn={Boolean(user)}
+          onRequestSignIn={() => void handleSignIn()}
+          onPlaybackMeta={setMiniMeta}
+          externalToggleSignal={toggleSignal}
+        />
+      )}
+
+      {/* Subtle clean footer (desktop) */}
+      <footer className="hidden md:block border-t border-slate-200/70 dark:border-slate-800/70 py-6">
+        <div className="max-w-7xl mx-auto px-8 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+          <span>{appSettings.appName} · {appSettings.organization || 'Daily Prayer Template'}</span>
+          <div className="flex items-center gap-5">
+            <a
+              href={`/api/export-android-kit?appName=${encodeURIComponent(appSettings.appName || 'Selah')}&packageId=com.selah.dailyprayer`}
+              className="hover:text-[var(--accent)] transition-colors"
+            >
+              Offline Android APK Kit
+            </a>
+            <button onClick={() => setActiveView('settings')} className="hover:text-[var(--accent)] transition-colors">
+              Preferences
+            </button>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <SelahApp />
+    </ErrorBoundary>
+  );
+}

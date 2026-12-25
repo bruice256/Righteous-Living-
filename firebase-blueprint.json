@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "ContentItem": {
+      "title": "ContentItem",
+      "description": "A daily guided prayer, meditation, devotion, Bible reading, Bible story, gospel song, video, or downloadable spiritual resource with optional time-aligned text cues.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "subtitle": { "type": "string", "maxLength": 240 },
+        "category": {
+          "type": "string",
+          "enum": ["meditation", "devotion", "prayer", "bible", "bible_story", "song", "video", "resource"]
+        },
+        "publishDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "speaker": { "type": "string", "maxLength": 100 },
+        "scriptureRef": { "type": "string", "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 1500 },
+        "durationSec": { "type": "number" },
+        "mediaType": { "type": "string", "enum": ["audio", "video", "document", "none"] },
+        "mediaUrl": { "type": "string", "maxLength": 500 },
+        "downloadUrl": { "type": "string", "maxLength": 500 },
+        "coverImageUrl": { "type": "string", "maxLength": 500 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "fileSizeBytes": { "type": "number" },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "cues": { "type": "array", "description": "Up to 200 timestamped text cues aligned with audio/video playback." },
+        "ambientPreset": { "type": "string", "enum": ["none", "warm_pad", "soft_rain", "dawn_chime", "gentle_drone"] },
+        "published": { "type": "boolean" },
+        "featured": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "category",
+        "publishDate",
+        "mediaType",
+        "durationSec",
+        "published",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Global template branding and announcement configuration editable only by the app owner.",
+      "type": "object",
+      "properties": {
+        "appName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "tagline": { "type": "string", "maxLength": 180 },
+        "organization": { "type": "string", "maxLength": 100 },
+        "welcomeMessage": { "type": "string", "maxLength": 600 },
+        "announcement": { "type": "string", "maxLength": 300 },
+        "defaultColorTheme": { "type": "string", "enum": ["blue", "olive", "amber", "plum", "rose"] },
+        "contactUrl": { "type": "string", "maxLength": 240 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appName", "defaultColorTheme", "updatedBy", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user preferences, streak stats, and reading settings (no public PII).",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "maxLength": 80 },
+        "colorTheme": { "type": "string", "enum": ["blue", "olive", "amber", "plum", "rose"] },
+        "appearanceMode": { "type": "string", "enum": ["system", "light", "dark"] },
+        "fontFamily": { "type": "string", "enum": ["sans", "serif"] },
+        "fontSize": { "type": "string", "enum": ["sm", "md", "lg", "xl"] },
+        "animationsEnabled": { "type": "boolean" },
+        "autoScroll": { "type": "boolean" },
+        "autoAdvance": { "type": "boolean" },
+        "ambientPreset": { "type": "string", "enum": ["none", "warm_pad", "soft_rain", "dawn_chime", "gentle_drone"] },
+        "ambientVolume": { "type": "number" },
+        "reminderEnabled": { "type": "boolean" },
+        "reminderTime": { "type": "string", "maxLength": 10 },
+        "streakCount": { "type": "number" },
+        "completedCount": { "type": "number" },
+        "lastActiveDate": { "type": "string", "maxLength": 10 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["updatedAt"]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "Private personal prayer reflection note linked to a session or standalone.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contentId": { "type": "string", "maxLength": 128 },
+        "contentTitle": { "type": "string", "maxLength": 140 },
+        "note": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "mood": { "type": "string", "enum": ["peaceful", "grateful", "hopeful", "seeking", "heavy"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "note", "createdAt", "updatedAt"]
+    },
+    "BookmarkItem": {
+      "title": "BookmarkItem",
+      "description": "Private bookmarked session reference.",
+      "type": "object",
+      "properties": {
+        "contentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contentId", "createdAt"]
+    },
+    "ProgressItem": {
+      "title": "ProgressItem",
+      "description": "Private listening/reading position and completion state for a content item.",
+      "type": "object",
+      "properties": {
+        "contentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "positionSec": { "type": "number" },
+        "durationSec": { "type": "number" },
+        "completed": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contentId", "positionSec", "completed", "updatedAt"]
+    },
+    "PrayerRequest": {
+      "title": "PrayerRequest",
+      "description": "Community prayer wall request submitted by a signed-in user (no email stored).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "isAnonymous": { "type": "boolean" },
+        "body": { "type": "string", "minLength": 5, "maxLength": 1000 },
+        "category": { "type": "string", "enum": ["thanksgiving", "healing", "guidance", "family", "world", "other"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "authorName", "isAnonymous", "body", "category", "createdAt"]
+    },
+    "PrayerAmen": {
+      "title": "PrayerAmen",
+      "description": "Records that a specific user prayed for a community prayer request.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/content/{contentId}": {
+      "schema": { "$ref": "#/entities/ContentItem" },
+      "description": "Published daily prayer/audio/video/resource items readable by anyone and editable solely by the app owner."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Global template branding settings (settings doc) readable by anyone and editable solely by the app owner."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user settings and prayer streak."
+    },
+    "/users/{userId}/journal/{entryId}": {
+      "schema": { "$ref": "#/entities/JournalEntry" },
+      "description": "Private user reflection journal notes."
+    },
+    "/users/{userId}/bookmarks/{contentId}": {
+      "schema": { "$ref": "#/entities/BookmarkItem" },
+      "description": "Private user bookmarked sessions."
+    },
+    "/users/{userId}/progress/{contentId}": {
+      "schema": { "$ref": "#/entities/ProgressItem" },
+      "description": "Private user playback progress and completion state."
+    },
+    "/prayerRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PrayerRequest" },
+      "description": "Community prayer wall requests (no PII/email exposed)."
+    },
+    "/prayerRequests/{requestId}/amens/{userId}": {
+      "schema": { "$ref": "#/entities/PrayerAmen" },
+      "description": "Per-user prayer affirmation marker for a prayer request."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Read-only admin allowlist records managed outside the client."
+    }
+  }
+}

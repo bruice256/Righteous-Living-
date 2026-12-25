@@ -1,0 +1,360 @@
+export type ContentCategory =
+  | 'meditation'
+  | 'devotion'
+  | 'prayer'
+  | 'bible'
+  | 'bible_story'
+  | 'song'
+  | 'video'
+  | 'resource';
+
+export type MediaType = 'audio' | 'video' | 'document' | 'none';
+export type AmbientPreset = 'none' | 'warm_pad' | 'soft_rain' | 'dawn_chime' | 'gentle_drone';
+export type ColorTheme = 'blue' | 'olive' | 'teal' | 'amber' | 'plum' | 'rose';
+export type AppearanceMode = 'system' | 'light' | 'dark';
+export type FontFamily = 'sans' | 'serif';
+export type FontSize = 'sm' | 'md' | 'lg' | 'xl';
+export type JournalMood = 'peaceful' | 'grateful' | 'hopeful' | 'seeking' | 'heavy';
+export type PrayerCategory = 'thanksgiving' | 'healing' | 'guidance' | 'family' | 'world' | 'other';
+
+export interface TranscriptCue {
+  id: string;
+  startSec: number;
+  endSec: number;
+  text: string;
+  label?: string;
+}
+
+export interface ContentItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  category: ContentCategory;
+  publishDate: string; // YYYY-MM-DD
+  speaker?: string;
+  scriptureRef?: string;
+  summary?: string;
+  durationSec: number;
+  mediaType: MediaType;
+  mediaUrl?: string;
+  downloadUrl?: string;
+  coverImageUrl?: string;
+  fileName?: string;
+  fileSizeBytes?: number;
+  mimeType?: string;
+  cues?: TranscriptCue[];
+  ambientPreset?: AmbientPreset;
+  published: boolean;
+  featured?: boolean;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  isBuiltInOffline?: boolean;
+}
+
+export interface SavedQuote {
+  id: string;
+  text: string;
+  label?: string;
+  sourceTitle: string;
+  scriptureRef?: string;
+  savedAt: string;
+}
+
+export interface AppSettings {
+  appName: string;
+  tagline?: string;
+  organization?: string;
+  welcomeMessage?: string;
+  announcement?: string;
+  defaultColorTheme: ColorTheme;
+  contactUrl?: string;
+  updatedBy?: string;
+  updatedAt?: unknown;
+}
+
+export interface UserPreferences {
+  displayName?: string;
+  colorTheme: ColorTheme;
+  appearanceMode: AppearanceMode;
+  fontFamily: FontFamily;
+  fontSize: FontSize;
+  animationsEnabled: boolean;
+  autoScroll: boolean;
+  autoAdvance: boolean;
+  ambientPreset: AmbientPreset;
+  ambientVolume: number;
+  reminderEnabled: boolean;
+  reminderTime: string;
+  streakCount: number;
+  completedCount: number;
+  lastActiveDate?: string;
+  backendBaseUrl?: string;
+}
+
+export interface JournalEntry {
+  id: string;
+  contentId?: string;
+  contentTitle?: string;
+  note: string;
+  mood?: JournalMood;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BookmarkItem {
+  contentId: string;
+  title?: string;
+  category?: string;
+  createdAt?: unknown;
+}
+
+export interface ProgressItem {
+  contentId: string;
+  positionSec: number;
+  durationSec?: number;
+  completed: boolean;
+  updatedAt?: unknown;
+}
+
+export interface PrayerRequestItem {
+  id: string;
+  authorId: string;
+  authorName: string;
+  isAnonymous: boolean;
+  body: string;
+  category: PrayerCategory;
+  createdAt?: unknown;
+}
+
+export type AppView =
+  | 'today'
+  | 'library'
+  | 'prayer'
+  | 'downloads'
+  | 'studio'
+  | 'settings';
+
+export interface CategoryMeta {
+  id: ContentCategory;
+  label: string;
+  shortLabel: string;
+  description: string;
+  defaultMediaType: MediaType;
+  defaultCover: string;
+  accentHex: string;
+  softBgLight: string;
+}
+
+export const GENERATED_IMAGES = {
+  hero: '/src/assets/images/hero_sanctuary_1798176415746.jpg',
+  meditation: '/src/assets/images/cover_meditation_1798176415361.jpg',
+  scripture: '/src/assets/images/cover_scripture_1798176415916.jpg',
+  music: '/src/assets/images/cover_music_1798176413584.jpg',
+  video: '/src/assets/images/cover_video_1798176416595.jpg',
+  icon: '/src/assets/images/app_icon_sanctuary_1798176415228.jpg',
+};
+
+export const CATEGORIES: CategoryMeta[] = [
+  {
+    id: 'meditation',
+    label: 'Daily Meditation',
+    shortLabel: 'Meditation',
+    description: 'Guided text and audio stillness for morning or evening focus.',
+    defaultMediaType: 'audio',
+    defaultCover: GENERATED_IMAGES.meditation,
+    accentHex: '#1a73e8',
+    softBgLight: '#e8f0fe',
+  },
+  {
+    id: 'devotion',
+    label: 'Daily Devotion',
+    shortLabel: 'Devotion',
+    description: 'Short scripture reflections aligned word-for-word with audio.',
+    defaultMediaType: 'audio',
+    defaultCover: GENERATED_IMAGES.scripture,
+    accentHex: '#188038',
+    softBgLight: '#e6f4ea',
+  },
+  {
+    id: 'prayer',
+    label: 'Daily Prayer',
+    shortLabel: 'Prayer',
+    description: 'Structured liturgy, breath prayers, and guided intercession.',
+    defaultMediaType: 'audio',
+    defaultCover: GENERATED_IMAGES.hero,
+    accentHex: '#6b38b8',
+    softBgLight: '#f2ebfb',
+  },
+  {
+    id: 'bible',
+    label: 'Daily Bible',
+    shortLabel: 'Bible',
+    description: 'Chapter-by-chapter audio scripture with synchronized verses.',
+    defaultMediaType: 'audio',
+    defaultCover: GENERATED_IMAGES.scripture,
+    accentHex: '#0b57d0',
+    softBgLight: '#e8f0fe',
+  },
+  {
+    id: 'bible_story',
+    label: 'Bible Stories',
+    shortLabel: 'Stories',
+    description: 'Narrated biblical stories for families, youth, and learners.',
+    defaultMediaType: 'audio',
+    defaultCover: GENERATED_IMAGES.hero,
+    accentHex: '#b06000',
+    softBgLight: '#fef7e0',
+  },
+  {
+    id: 'song',
+    label: 'Gospel Songs',
+    shortLabel: 'Songs',
+    description: 'Christian worship and gospel audio with time-synced lyrics.',
+    defaultMediaType: 'audio',
+    defaultCover: GENERATED_IMAGES.music,
+    accentHex: '#b3261e',
+    softBgLight: '#fce8e6',
+  },
+  {
+    id: 'video',
+    label: 'Christian Video',
+    shortLabel: 'Video',
+    description: 'Daily guided teachings, reflections, and worship videos with captions.',
+    defaultMediaType: 'video',
+    defaultCover: GENERATED_IMAGES.video,
+    accentHex: '#007b83',
+    softBgLight: '#e4f7fb',
+  },
+  {
+    id: 'resource',
+    label: 'Other Resources',
+    shortLabel: 'Resources',
+    description: 'Study guides, PDFs, prayer cards, transcripts, and audio packs.',
+    defaultMediaType: 'document',
+    defaultCover: GENERATED_IMAGES.scripture,
+    accentHex: '#4f5b66',
+    softBgLight: '#edf2f7',
+  },
+];
+
+export const CATEGORY_MAP: Record<ContentCategory, CategoryMeta> = CATEGORIES.reduce(
+  (acc, c) => {
+    acc[c.id] = c;
+    return acc;
+  },
+  {} as Record<ContentCategory, CategoryMeta>,
+);
+
+export const COLOR_THEMES: { id: ColorTheme; label: string; swatch: string; soft: string }[] = [
+  { id: 'blue', label: 'Sanctuary Blue', swatch: '#1a73e8', soft: '#e8f0fe' },
+  { id: 'olive', label: 'Olive Peace', swatch: '#188038', soft: '#e6f4ea' },
+  { id: 'teal', label: 'Jordan Teal', swatch: '#007b83', soft: '#e4f7fb' },
+  { id: 'amber', label: 'Sunrise Gold', swatch: '#b06000', soft: '#fef7e0' },
+  { id: 'plum', label: 'Vespers Plum', swatch: '#6b38b8', soft: '#f2ebfb' },
+  { id: 'rose', label: 'Rose Dawn', swatch: '#b3261e', soft: '#fce8e6' },
+];
+
+export const AMBIENT_PRESETS: { id: AmbientPreset; label: string; description: string }[] = [
+  { id: 'none', label: 'Silence', description: 'Voice or media only' },
+  { id: 'warm_pad', label: 'Warm Pad', description: 'Soft harmonic chord bed' },
+  { id: 'soft_rain', label: 'Soft Rain', description: 'Gentle filtered rainfall' },
+  { id: 'dawn_chime', label: 'Dawn Breeze', description: 'Airy shimmer & harmonic warmth' },
+  { id: 'gentle_drone', label: 'Cathedral Hum', description: 'Deep contemplative cello tone' },
+];
+
+export const DEFAULT_PREFS: UserPreferences = {
+  colorTheme: 'blue',
+  appearanceMode: 'system',
+  fontFamily: 'serif',
+  fontSize: 'md',
+  animationsEnabled: true,
+  autoScroll: true,
+  autoAdvance: true,
+  ambientPreset: 'none',
+  ambientVolume: 0.25,
+  reminderEnabled: false,
+  reminderTime: '07:00',
+  streakCount: 0,
+  completedCount: 0,
+  backendBaseUrl: '',
+};
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  appName: 'Selah',
+  tagline: 'Daily guided audio, scripture & stillness',
+  organization: 'Your Ministry Template',
+  welcomeMessage: 'Pause, listen, and pray as you go. Every session keeps text and audio in step.',
+  announcement: '',
+  defaultColorTheme: 'blue',
+  contactUrl: '',
+};
+
+export function formatTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+export function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function getTodayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getWeekDates(): { iso: string; dayShort: string; dayNum: string; isToday: boolean }[] {
+  const todayIso = getTodayIsoDate();
+  const now = new Date();
+  const out: { iso: string; dayShort: string; dayNum: string; isToday: boolean }[] = [];
+  for (let offset = -3; offset <= 3; offset++) {
+    const dt = new Date(now);
+    dt.setDate(now.getDate() + offset);
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    const iso = `${y}-${m}-${d}`;
+    out.push({
+      iso,
+      dayShort: dt.toLocaleDateString(undefined, { weekday: 'short' }).slice(0, 3),
+      dayNum: String(dt.getDate()),
+      isToday: iso === todayIso,
+    });
+  }
+  return out;
+}
+
+export function formatDisplayDate(iso: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export function isValidSafeHref(url?: string): boolean {
+  if (!url) return false;
+  return (
+    url.startsWith('/') ||
+    url.startsWith('https://') ||
+    url.startsWith('http://')
+  );
+}
+
+export function resolveMediaUrl(url: string | undefined, backendBaseUrl?: string): string {
+  if (!url) return '';
+  if (url.startsWith('https://') || url.startsWith('http://')) return url;
+  if (url.startsWith('/api/') && backendBaseUrl && /^https?:\/\//.test(backendBaseUrl.trim())) {
+    return `${backendBaseUrl.trim().replace(/\/+$/, '')}${url}`;
+  }
+  return url;
+}

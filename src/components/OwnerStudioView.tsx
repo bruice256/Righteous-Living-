@@ -1,0 +1,1328 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Upload,
+  Plus,
+  Trash2,
+  Edit3,
+  Check,
+  Play,
+  Pause,
+  Wand2,
+  FileText,
+  Sparkles,
+  Lock,
+  Eye,
+  EyeOff,
+  Star,
+  Clock,
+  ArrowLeft,
+  Download,
+  Palette,
+} from 'lucide-react';
+import type {
+  AmbientPreset,
+  AppSettings,
+  ColorTheme,
+  ContentCategory,
+  ContentItem,
+  MediaType,
+  TranscriptCue,
+} from '../types';
+import {
+  AMBIENT_PRESETS,
+  CATEGORIES,
+  CATEGORY_MAP,
+  COLOR_THEMES,
+  GENERATED_IMAGES,
+  formatBytes,
+  formatTime,
+  getTodayIsoDate,
+} from '../types';
+import {
+  autoDistributeCues,
+  importSubtitleFileContent,
+  parsePlainTextToCues,
+} from '../lib/transcriptParser';
+import { auth } from '../lib/firebase';
+import { SafeImage } from './SafeImage';
+
+interface OwnerStudioViewProps {
+  isSignedIn: boolean;
+  isOwner: boolean;
+  userEmail?: string | null;
+  ownerEmail: string;
+  onSignIn: () => void;
+  items: ContentItem[];
+  appSettings: AppSettings;
+  onSaveItem: (item: Omit<ContentItem, 'createdAt' | 'updatedAt'>, isNew: boolean) => Promise<void>;
+  onDeleteItem: (item: ContentItem) => Promise<void>;
+  onTogglePublish: (item: ContentItem) => Promise<void>;
+  onLoadTemplateStarters: () => Promise<void>;
+  onSaveAppSettings: (settings: Omit<AppSettings, 'updatedAt' | 'updatedBy'>) => Promise<void>;
+}
+
+const PRESET_COVERS = [
+  { label: 'Sanctuary Light', url: GENERATED_IMAGES.hero },
+  { label: 'Dawn Lake', url: GENERATED_IMAGES.meditation },
+  { label: 'Open Book', url: GENERATED_IMAGES.scripture },
+  { label: 'Acoustic Worship', url: GENERATED_IMAGES.music },
+  { label: 'Sunlit Forest', url: GENERATED_IMAGES.video },
+];
+
+function createEmptyDraft(ownerUid: string): Omit<ContentItem, 'createdAt' | 'updatedAt'> {
+  return {
+    id: `item_${Date.now()}`,
+    title: '',
+    subtitle: '',
+    category: 'meditation',
+    publishDate: getTodayIsoDate(),
+    speaker: '',
+    scriptureRef: '',
+    summary: '',
+    durationSec: 60,
+    mediaType: 'audio',
+    mediaUrl: '',
+    downloadUrl: '',
+    coverImageUrl: GENERATED_IMAGES.meditation,
+    fileName: '',
+    fileSizeBytes: 0,
+    mimeType: '',
+    cues: [],
+    ambientPreset: 'none',
+    published: true,
+    featured: false,
+    createdBy: ownerUid,
+  };
+}
+
+export function OwnerStudioView({
+  isSignedIn,
+  isOwner,
+  userEmail,
+  ownerEmail,
+  onSignIn,
+  items,
+  appSettings,
+  onSaveItem,
+  onDeleteItem,
+  onTogglePublish,
+  onLoadTemplateStarters,
+  onSaveAppSettings,
+}: OwnerStudioViewProps) {
+  const [studioTab, setStudioTab] = useState<'library' | 'editor' | 'branding'>('library');
+  const [filterCat, setFilterCat] = useState<ContentCategory | 'all'>('all');
+  const [editingNew, setEditingNew] = useState(true);
+  const [draft, setDraft] = useState<Omit<ContentItem, 'createdAt' | 'updatedAt'>>(() =>
+    createEmptyDraft(auth.currentUser?.uid || ''),
+  );
+  const [rawTextPaste, setRawTextPaste] = useState('');
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveNotice, setSaveNotice] = useState('');
+  const [seeding, setSeeding] = useState(false);
+
+  // Live Tap-to-Sync Studio preview state
+  const syncAudioRef = useRef<HTMLMediaElement | null>(null);
+  const [syncPlaying, setSyncPlaying] = useState(false);
+  const [syncTime, setSyncTime] = useState(0);
+  const [tapIndex, setTapIndex] = useState(0);
+  const [tapActive, setTapActive] = useState(false);
+
+  // Branding draft
+  const [brandDraft, setBrandDraft] = useState<AppSettings>(appSettings);
+  useEffect(() => {
+    setBrandDraft(appSettings);
+  }, [appSettings]);
+
+  const cues = draft.cues || [];
+
+  // Keyboard Spacebar stamping while Live Tap-to-Sync is active
+  useEffect(() => {
+    if (!tapActive) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && !['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement)?.tagName)) {
+        e.preventDefault();
+        stampCurrentCue();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  if (!isSignedIn) {
+    return (
+      <div className="max-w-lg mx-auto py-16 px-4 text-center">
+        <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
+          <Lock className="h-7 w-7" />
+        </div>
+        <h1 className="font-display text-2xl font-semibold">Owner Content Studio</h1>
+        <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+          Sign in with your verified owner Google account to upload audio, video, PDF resources, and align text word-for-word with audio.
+        </p>
+        <button
+          onClick={onSignIn}
+          className="mt-6 rounded-full bg-[var(--accent)] px-6 py-3 text-sm font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] transition-colors"
+        >
+          Sign in with Google
+        </button>
+      </div>
+    );
+  }
+
+  if (!isOwner) {
+    return (
+      <div className="max-w-lg mx-auto py-16 px-4 text-center">
+        <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+          <Lock className="h-7 w-7" />
+        </div>
+        <h1 className="font-display text-2xl font-semibold">Owner Access Only</h1>
+        <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+          You are signed in as <strong>{userEmail}</strong>. Content uploads and template branding are locked to the app owner (<strong>{ownerEmail}</strong>).
+        </p>
+      </div>
+    );
+  }
+
+  const startNew = (defaultCategory?: ContentCategory) => {
+    const base = createEmptyDraft(auth.currentUser?.uid || '');
+    if (defaultCategory) {
+      base.category = defaultCategory;
+      base.mediaType = CATEGORY_MAP[defaultCategory].defaultMediaType;
+      base.coverImageUrl = CATEGORY_MAP[defaultCategory].defaultCover;
+    }
+    setDraft(base);
+    setRawTextPaste('');
+    setEditingNew(true);
+    setUploadError('');
+    setSaveNotice('');
+    setTapActive(false);
+    setTapIndex(0);
+    setStudioTab('editor');
+  };
+
+  const startEdit = (item: ContentItem) => {
+    setDraft({
+      id: item.id,
+      title: item.title,
+      subtitle: item.subtitle || '',
+      category: item.category,
+      publishDate: item.publishDate,
+      speaker: item.speaker || '',
+      scriptureRef: item.scriptureRef || '',
+      summary: item.summary || '',
+      durationSec: item.durationSec || 0,
+      mediaType: item.mediaType,
+      mediaUrl: item.mediaUrl || '',
+      downloadUrl: item.downloadUrl || '',
+      coverImageUrl: item.coverImageUrl || CATEGORY_MAP[item.category].defaultCover,
+      fileName: item.fileName || '',
+      fileSizeBytes: item.fileSizeBytes || 0,
+      mimeType: item.mimeType || '',
+      cues: item.cues ? item.cues.map((c) => ({ ...c })) : [],
+      ambientPreset: item.ambientPreset || 'none',
+      published: item.published,
+      featured: Boolean(item.featured),
+      createdBy: item.createdBy,
+    });
+    setRawTextPaste('');
+    setEditingNew(false);
+    setUploadError('');
+    setSaveNotice('');
+    setTapActive(false);
+    setTapIndex(0);
+    setStudioTab('editor');
+  };
+
+  const uploadFileToServer = async (file: File): Promise<{
+    fileName: string;
+    originalName: string;
+    mimeType: string;
+    sizeBytes: number;
+    mediaUrl: string;
+    downloadUrl: string;
+  }> => {
+    const token = await auth.currentUser?.getIdToken();
+    if (!token) throw new Error('Please sign in again to upload.');
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch('/api/upload', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
+    const data = (await res.json()) as {
+      error?: string;
+      fileName: string;
+      originalName: string;
+      mimeType: string;
+      sizeBytes: number;
+      mediaUrl: string;
+      downloadUrl: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || 'File upload failed.');
+    }
+    return data;
+  };
+
+  const handleMediaFileSelected = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadError('');
+    setUploadingMedia(true);
+    try {
+      const uploaded = await uploadFileToServer(file);
+      let detectedType: MediaType = draft.mediaType;
+      if (uploaded.mimeType.startsWith('audio/')) detectedType = 'audio';
+      else if (uploaded.mimeType.startsWith('video/')) detectedType = 'video';
+      else detectedType = 'document';
+
+      // Probe duration locally for audio/video
+      let detectedDuration = draft.durationSec;
+      if (detectedType === 'audio' || detectedType === 'video') {
+        const tempUrl = URL.createObjectURL(file);
+        try {
+          detectedDuration = await new Promise<number>((resolve) => {
+            const el = document.createElement(detectedType === 'video' ? 'video' : 'audio');
+            el.preload = 'metadata';
+            el.onloadedmetadata = () => {
+              resolve(Number.isFinite(el.duration) ? Math.round(el.duration) : draft.durationSec);
+            };
+            el.onerror = () => resolve(draft.durationSec);
+            el.src = tempUrl;
+          });
+        } finally {
+          URL.revokeObjectURL(tempUrl);
+        }
+      }
+
+      setDraft((prev) => ({
+        ...prev,
+        mediaType: detectedType,
+        mediaUrl: uploaded.mediaUrl,
+        downloadUrl: uploaded.downloadUrl,
+        fileName: uploaded.originalName,
+        fileSizeBytes: uploaded.sizeBytes,
+        mimeType: uploaded.mimeType,
+        durationSec: detectedDuration || prev.durationSec,
+      }));
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Upload failed.');
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleCoverFileSelected = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadError('');
+    setUploadingCover(true);
+    try {
+      const uploaded = await uploadFileToServer(file);
+      setDraft((prev) => ({ ...prev, coverImageUrl: uploaded.mediaUrl }));
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Cover upload failed.');
+    } finally {
+      setUploadingCover(false);
+    }
+  };
+
+  const handleSubtitleFileImport = async (file: File | undefined) => {
+    if (!file) return;
+    const text = await file.text();
+    const parsed = importSubtitleFileContent(file.name, text, draft.durationSec || 60);
+    if (!parsed.length) {
+      setUploadError('No valid lines or timestamps found in that file.');
+      return;
+    }
+    setUploadError('');
+    setDraft((prev) => ({
+      ...prev,
+      cues: parsed,
+      durationSec: Math.max(prev.durationSec, Math.ceil(parsed[parsed.length - 1].endSec)),
+    }));
+  };
+
+  const handlePasteToCues = () => {
+    if (!rawTextPaste.trim()) return;
+    const parsed = parsePlainTextToCues(rawTextPaste, draft.durationSec || 60);
+    setDraft((prev) => ({ ...prev, cues: parsed }));
+    setRawTextPaste('');
+  };
+
+  const handleAutoSpace = () => {
+    if (!cues.length) return;
+    const targetDur = syncAudioRef.current?.duration && Number.isFinite(syncAudioRef.current.duration)
+      ? syncAudioRef.current.duration
+      : draft.durationSec || cues.length * 8;
+    setDraft((prev) => ({
+      ...prev,
+      durationSec: Math.round(targetDur),
+      cues: autoDistributeCues(prev.cues || [], targetDur),
+    }));
+  };
+
+  const stampCurrentCue = () => {
+    if (!cues.length) return;
+    const nowSec = Number((syncAudioRef.current ? syncAudioRef.current.currentTime : syncTime).toFixed(2));
+    const idx = Math.min(tapIndex, cues.length - 1);
+    const updated = cues.map((c, i) => {
+      if (i === idx) {
+        return { ...c, startSec: nowSec, endSec: Math.max(nowSec + 1, c.endSec) };
+      }
+      if (i === idx - 1) {
+        return { ...c, endSec: Math.max(c.startSec + 0.5, nowSec) };
+      }
+      return c;
+    });
+    setDraft((prev) => ({ ...prev, cues: updated }));
+    if (idx < cues.length - 1) {
+      setTapIndex(idx + 1);
+    } else {
+      setTapActive(false);
+    }
+  };
+
+  const updateCue = (index: number, patch: Partial<TranscriptCue>) => {
+    setDraft((prev) => ({
+      ...prev,
+      cues: (prev.cues || []).map((c, i) => (i === index ? { ...c, ...patch } : c)),
+    }));
+  };
+
+  const addBlankCue = () => {
+    const lastEnd = cues.length > 0 ? cues[cues.length - 1].endSec : 0;
+    setDraft((prev) => ({
+      ...prev,
+      cues: [
+        ...(prev.cues || []),
+        {
+          id: `cue_${Date.now()}`,
+          startSec: Number(lastEnd.toFixed(2)),
+          endSec: Number((lastEnd + 6).toFixed(2)),
+          label: `Section ${(prev.cues || []).length + 1}`,
+          text: '',
+        },
+      ],
+    }));
+  };
+
+  const removeCue = (index: number) => {
+    setDraft((prev) => ({
+      ...prev,
+      cues: (prev.cues || []).filter((_, i) => i !== index),
+    }));
+  };
+
+  const handleSave = async () => {
+    if (!draft.title.trim()) {
+      setUploadError('Please enter a title before saving.');
+      return;
+    }
+    setSaving(true);
+    setUploadError('');
+    setSaveNotice('');
+    try {
+      const cleanCues = (draft.cues || []).filter((c) => c.text.trim().length > 0).slice(0, 200);
+      const maxCueEnd = cleanCues.length ? Math.ceil(cleanCues[cleanCues.length - 1].endSec) : 0;
+      await onSaveItem(
+        {
+          ...draft,
+          title: draft.title.trim().slice(0, 140),
+          subtitle: (draft.subtitle || '').trim().slice(0, 240),
+          speaker: (draft.speaker || '').trim().slice(0, 100),
+          scriptureRef: (draft.scriptureRef || '').trim().slice(0, 120),
+          summary: (draft.summary || '').trim().slice(0, 1500),
+          durationSec: Math.max(0, draft.durationSec || maxCueEnd),
+          cues: cleanCues,
+        },
+        editingNew,
+      );
+      setSaveNotice('Saved and published to your app library.');
+      setTapActive(false);
+      setStudioTab('library');
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Could not save session.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveBranding = async () => {
+    setSaving(true);
+    setSaveNotice('');
+    try {
+      await onSaveAppSettings({
+        appName: brandDraft.appName.trim() || 'Selah',
+        tagline: (brandDraft.tagline || '').trim(),
+        organization: (brandDraft.organization || '').trim(),
+        welcomeMessage: (brandDraft.welcomeMessage || '').trim(),
+        announcement: (brandDraft.announcement || '').trim(),
+        defaultColorTheme: brandDraft.defaultColorTheme,
+        contactUrl: (brandDraft.contactUrl || '').trim(),
+      });
+      setSaveNotice('Template branding updated for all listeners.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSeedClick = async () => {
+    setSeeding(true);
+    try {
+      await onLoadTemplateStarters();
+      setSaveNotice('8 starter template sessions loaded. Edit any item to upload your own media.');
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const filteredItems = filterCat === 'all' ? items : items.filter((i) => i.category === filterCat);
+
+  return (
+    <div className="space-y-6 pb-20">
+      {/* Studio Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight">
+            Owner Studio
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            Upload audio, video, PDFs, and align text word-for-word with every session.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => startNew()}
+            className="inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-5 py-2.5 text-sm font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] transition-colors whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" />
+            New Upload
+          </button>
+        </div>
+      </div>
+
+      {/* Studio Segmented Tabs */}
+      <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800/70 rounded-xl w-fit">
+        <button
+          onClick={() => setStudioTab('library')}
+          className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+            studioTab === 'library'
+              ? 'bg-white dark:bg-[#1c212b] text-[#1f1f1f] dark:text-white shadow-sm'
+              : 'text-slate-600 dark:text-slate-400 hover:text-[#1f1f1f] dark:hover:text-white'
+          }`}
+        >
+          Manage Content ({items.length})
+        </button>
+        <button
+          onClick={() => setStudioTab('editor')}
+          className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+            studioTab === 'editor'
+              ? 'bg-white dark:bg-[#1c212b] text-[#1f1f1f] dark:text-white shadow-sm'
+              : 'text-slate-600 dark:text-slate-400 hover:text-[#1f1f1f] dark:hover:text-white'
+          }`}
+        >
+          Upload & Sync Editor
+        </button>
+        <button
+          onClick={() => setStudioTab('branding')}
+          className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+            studioTab === 'branding'
+              ? 'bg-white dark:bg-[#1c212b] text-[#1f1f1f] dark:text-white shadow-sm'
+              : 'text-slate-600 dark:text-slate-400 hover:text-[#1f1f1f] dark:hover:text-white'
+          }`}
+        >
+          Template Branding
+        </button>
+      </div>
+
+      {saveNotice && (
+        <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 px-4 py-3 text-sm text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+          <Check className="h-4 w-4 shrink-0" />
+          <span>{saveNotice}</span>
+        </div>
+      )}
+
+      {uploadError && (
+        <div className="rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 px-4 py-3 text-sm text-red-700 dark:text-red-300">
+          {uploadError}
+        </div>
+      )}
+
+      {/* TAB 1: Manage Content */}
+      {studioTab === 'library' && (
+        <div className="space-y-5">
+          {/* Quick Template Slot Actions */}
+          {items.length === 0 && (
+            <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div>
+                <h2 className="font-display text-lg font-semibold">Start with 8 Template Slots</h2>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-xl">
+                  Populate one ready-made synced template item for each category (Meditation, Devotion, Prayer, Bible, Bible Story, Gospel Song, Video, and Resource) so you can preview the player immediately and replace them with your own recordings.
+                </p>
+              </div>
+              <button
+                onClick={() => void handleSeedClick()}
+                disabled={seeding}
+                className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] px-5 py-2.5 text-sm font-medium hover:opacity-90 transition-opacity shrink-0 disabled:opacity-50"
+              >
+                <Sparkles className="h-4 w-4" />
+                {seeding ? 'Loading...' : 'Load Template Starters'}
+              </button>
+            </div>
+          )}
+
+          {/* Category Filter Rail */}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+            <button
+              onClick={() => setFilterCat('all')}
+              className={`rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                filterCat === 'all'
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                  : 'bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              All ({items.length})
+            </button>
+            {CATEGORIES.map((c) => {
+              const count = items.filter((i) => i.category === c.id).length;
+              return (
+                <button
+                  key={c.id}
+                  onClick={() => setFilterCat(c.id)}
+                  className={`rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                    filterCat === c.id
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {c.shortLabel} ({count})
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Items Table / Cards */}
+          {filteredItems.length > 0 ? (
+            <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
+              {filteredItems.map((item) => {
+                const cat = CATEGORY_MAP[item.category];
+                return (
+                  <div key={item.id} className="flex flex-col sm:flex-row sm:items-center gap-4 p-4 hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors">
+                    <SafeImage
+                      src={item.coverImageUrl || cat.defaultCover}
+                      alt={item.title}
+                      category={item.category}
+                      className="h-16 w-24 rounded-xl object-cover shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <span className="font-medium text-[var(--accent)]">{cat.shortLabel}</span>
+                        <span>·</span>
+                        <span>{item.publishDate}</span>
+                        <span>·</span>
+                        <span>{item.mediaUrl ? 'File uploaded' : 'Template preview'}</span>
+                        <span>·</span>
+                        <span>{item.cues?.length || 0} cues</span>
+                        {item.featured && (
+                          <>
+                            <span>·</span>
+                            <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400">
+                              <Star className="h-3 w-3 fill-current" /> Featured
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <h3 className="mt-0.5 font-medium truncate">{item.title}</h3>
+                      {item.scriptureRef && (
+                        <p className="text-xs text-slate-500 truncate">{item.scriptureRef}</p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => void onTogglePublish(item)}
+                        className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+                          item.published
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                        }`}
+                        title={item.published ? 'Click to unpublish' : 'Click to publish'}
+                      >
+                        {item.published ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                        {item.published ? 'Live' : 'Draft'}
+                      </button>
+                      <button
+                        onClick={() => startEdit(item)}
+                        className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        title="Edit & sync"
+                        aria-label={`Edit ${item.title}`}
+                      >
+                        <Edit3 className="h-4 w-4" />
+                      </button>
+                      <button
+                        onClick={() => void onDeleteItem(item)}
+                        className="flex h-9 w-9 items-center justify-center rounded-full text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                        title="Delete item"
+                        aria-label={`Delete ${item.title}`}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-10 text-center">
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                No sessions in this category yet.
+              </p>
+              <button
+                onClick={() => startNew(filterCat === 'all' ? 'meditation' : filterCat)}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-5 py-2 text-xs font-medium text-[var(--accent-fg)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Upload First {filterCat === 'all' ? 'Session' : CATEGORY_MAP[filterCat].shortLabel}
+              </button>
+            </div>
+          )}
+
+          {items.length > 0 && items.length < 8 && (
+            <div className="flex justify-end">
+              <button
+                onClick={() => void handleSeedClick()}
+                disabled={seeding}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:underline"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {seeding ? 'Loading...' : 'Add missing starter template slots'}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: Upload & Sync Editor */}
+      {studioTab === 'editor' && (
+        <div className="space-y-6">
+          <button
+            onClick={() => setStudioTab('library')}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-[var(--accent)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to content list
+          </button>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Left Form: Metadata & File Upload */}
+            <div className="lg:col-span-5 space-y-5">
+              <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+                <h2 className="font-display text-lg font-semibold">
+                  {editingNew ? 'New Daily Content' : 'Edit Content Item'}
+                </h2>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Category
+                  </label>
+                  <select
+                    value={draft.category}
+                    onChange={(e) => {
+                      const cat = e.target.value as ContentCategory;
+                      setDraft((prev) => ({
+                        ...prev,
+                        category: cat,
+                        mediaType: prev.mediaUrl ? prev.mediaType : CATEGORY_MAP[cat].defaultMediaType,
+                        coverImageUrl: prev.coverImageUrl || CATEGORY_MAP[cat].defaultCover,
+                      }));
+                    }}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c.id} value={c.id} className="bg-white dark:bg-[#1a1d24]">
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Title *
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={draft.title}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, title: e.target.value }))}
+                    placeholder="e.g. Morning Stillness in Psalm 23"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Subtitle
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={draft.subtitle || ''}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, subtitle: e.target.value }))}
+                    placeholder="Short descriptive line"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                      Publish Date
+                    </label>
+                    <input
+                      type="date"
+                      value={draft.publishDate}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, publishDate: e.target.value }))}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                      Duration (sec)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={86400}
+                      value={draft.durationSec}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, durationSec: Number(e.target.value) || 0 }))}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm tabular-nums focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                      Speaker / Artist
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={draft.speaker || ''}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, speaker: e.target.value }))}
+                      placeholder="Pastor / Choir name"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                      Scripture Ref
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      value={draft.scriptureRef || ''}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, scriptureRef: e.target.value }))}
+                      placeholder="e.g. John 14:27"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Summary / Notes
+                  </label>
+                  <textarea
+                    rows={3}
+                    maxLength={1500}
+                    value={draft.summary || ''}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, summary: e.target.value }))}
+                    placeholder="Overview shown on session card and player"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                    Default Ambient Background
+                  </label>
+                  <select
+                    value={draft.ambientPreset || 'none'}
+                    onChange={(e) => setDraft((prev) => ({ ...prev, ambientPreset: e.target.value as AmbientPreset }))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                  >
+                    {AMBIENT_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id} className="bg-white dark:bg-[#1a1d24]">
+                        {p.label} — {p.description}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-5 pt-1">
+                  <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draft.published}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, published: e.target.checked }))}
+                      className="h-4 w-4 rounded accent-[var(--accent)]"
+                    />
+                    Published (visible to users)
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.featured)}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, featured: e.target.checked }))}
+                      className="h-4 w-4 rounded accent-[var(--accent)]"
+                    />
+                    Featured today
+                  </label>
+                </div>
+              </div>
+
+              {/* Media Upload Box */}
+              <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+                <h3 className="font-display text-base font-semibold">Upload Media File</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Audio (MP3, WAV, M4A, OGG), Video (MP4, WebM), or Resource (PDF, EPUB, TXT) up to 50 MB.
+                </p>
+
+                <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-[var(--accent)] px-4 py-6 text-center cursor-pointer transition-colors">
+                  <Upload className="h-6 w-6 text-[var(--accent)] mb-2" />
+                  <span className="text-sm font-medium">
+                    {uploadingMedia ? 'Uploading file...' : draft.mediaUrl ? 'Replace uploaded file' : 'Choose audio, video, or resource file'}
+                  </span>
+                  <span className="mt-1 text-xs text-slate-500">
+                    {draft.fileName ? `${draft.fileName}${draft.fileSizeBytes ? ` (${formatBytes(draft.fileSizeBytes)})` : ''}` : 'Tap to browse device'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="audio/*,video/*,.pdf,.epub,.txt,.mp3,.m4a,.wav,.ogg,.mp4,.webm"
+                    className="hidden"
+                    disabled={uploadingMedia}
+                    onChange={(e) => void handleMediaFileSelected(e.target.files?.[0])}
+                  />
+                </label>
+
+                {draft.mediaUrl && (
+                  <div className="flex items-center justify-between text-xs bg-[var(--surface-tint)] rounded-xl px-3.5 py-2.5">
+                    <span className="truncate font-medium">Attached: {draft.fileName || draft.mediaUrl}</span>
+                    <button
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          mediaUrl: '',
+                          downloadUrl: '',
+                          fileName: '',
+                          fileSizeBytes: 0,
+                          mimeType: '',
+                        }))
+                      }
+                      className="text-red-600 hover:underline ml-3 shrink-0"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-400">Cover Artwork</span>
+                    <label className="text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer">
+                      {uploadingCover ? 'Uploading...' : 'Upload custom image'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        disabled={uploadingCover}
+                        onChange={(e) => void handleCoverFileSelected(e.target.files?.[0])}
+                      />
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-5 gap-2">
+                    {PRESET_COVERS.map((preset) => (
+                      <button
+                        key={preset.url}
+                        type="button"
+                        onClick={() => setDraft((prev) => ({ ...prev, coverImageUrl: preset.url }))}
+                        className={`relative rounded-xl overflow-hidden aspect-square border-2 transition-all ${
+                          draft.coverImageUrl === preset.url
+                            ? 'border-[var(--accent)] scale-95'
+                            : 'border-transparent opacity-75 hover:opacity-100'
+                        }`}
+                        title={preset.label}
+                      >
+                        <img src={preset.url} alt={preset.label} className="w-full h-full object-cover" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Right Column: Live Text-Audio Alignment Studio */}
+            <div className="lg:col-span-7 space-y-5">
+              <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-lg font-semibold">Text–Audio Alignment Studio</h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Import .SRT / .VTT / .LRC, paste lines, or press Spacebar while playing to lock exact timestamps.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-3.5 py-2 text-xs font-medium cursor-pointer transition-colors">
+                    <FileText className="h-3.5 w-3.5" />
+                    Import SRT/VTT/LRC
+                    <input
+                      type="file"
+                      accept=".srt,.vtt,.lrc,.txt"
+                      className="hidden"
+                      onChange={(e) => void handleSubtitleFileImport(e.target.files?.[0])}
+                    />
+                  </label>
+                </div>
+
+                {/* Live Audio Preview for Tap-to-Sync */}
+                {draft.mediaUrl && (draft.mediaType === 'audio' || draft.mediaType === 'video') && (
+                  <div className="rounded-2xl bg-[var(--surface-tint)] p-4 space-y-3">
+                    {draft.mediaType === 'video' ? (
+                      <video
+                        ref={(el) => {
+                          syncAudioRef.current = el;
+                        }}
+                        src={draft.mediaUrl}
+                        controls
+                        onTimeUpdate={(e) => setSyncTime((e.target as HTMLVideoElement).currentTime)}
+                        onPlay={() => setSyncPlaying(true)}
+                        onPause={() => setSyncPlaying(false)}
+                        className="w-full max-h-48 rounded-xl bg-black"
+                      />
+                    ) : (
+                      <audio
+                        ref={(el) => {
+                          syncAudioRef.current = el;
+                        }}
+                        src={draft.mediaUrl}
+                        controls
+                        onTimeUpdate={(e) => setSyncTime((e.target as HTMLAudioElement).currentTime)}
+                        onPlay={() => setSyncPlaying(true)}
+                        onPause={() => setSyncPlaying(false)}
+                        className="w-full"
+                      />
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                        Current position: {formatTime(syncTime)}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (tapActive) {
+                              setTapActive(false);
+                            } else {
+                              setTapIndex(0);
+                              setTapActive(true);
+                              void syncAudioRef.current?.play();
+                            }
+                          }}
+                          disabled={!cues.length}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-colors disabled:opacity-40 ${
+                            tapActive
+                              ? 'bg-red-600 text-white'
+                              : 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                          }`}
+                        >
+                          {tapActive ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                          {tapActive ? 'Stop Tap-Sync' : 'Start Live Tap-Sync'}
+                        </button>
+                        {tapActive && (
+                          <button
+                            type="button"
+                            onClick={stampCurrentCue}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-4 py-1.5 text-xs font-semibold"
+                          >
+                            <Clock className="h-3.5 w-3.5" />
+                            Stamp Line {tapIndex + 1} (Space)
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Paste Text Box */}
+                <div className="space-y-2">
+                  <textarea
+                    rows={3}
+                    value={rawTextPaste}
+                    onChange={(e) => setRawTextPaste(e.target.value)}
+                    placeholder={'Paste your text here (one line per synced cue).\nOptional label format: "Opening Prayer | Lord, quiet my heart today."'}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePasteToCues}
+                      disabled={!rawTextPaste.trim()}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-3.5 py-2 text-xs font-medium disabled:opacity-40 transition-colors"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Convert Lines to Synced Cues
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAutoSpace}
+                      disabled={!cues.length}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-3.5 py-2 text-xs font-medium disabled:opacity-40 transition-colors"
+                    >
+                      <Wand2 className="h-3.5 w-3.5" />
+                      Auto-Space to Duration
+                    </button>
+                    <button
+                      type="button"
+                      onClick={addBlankCue}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-3.5 py-2 text-xs font-medium transition-colors"
+                    >
+                      + Add Single Cue
+                    </button>
+                  </div>
+                </div>
+
+                {/* Cues List Editor */}
+                <div className="max-h-[420px] overflow-y-auto space-y-2.5 pr-1">
+                  {cues.map((cue, idx) => {
+                    const isNextTap = tapActive && idx === tapIndex;
+                    return (
+                      <div
+                        key={cue.id}
+                        className={`rounded-2xl border p-3 transition-colors ${
+                          isNextTap
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]/50'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-[#14171d]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2 mb-2">
+                          <span className="text-xs font-mono tabular-nums text-slate-500 w-6">
+                            {idx + 1}.
+                          </span>
+                          <input
+                            type="text"
+                            value={cue.label || ''}
+                            onChange={(e) => updateCue(idx, { label: e.target.value })}
+                            placeholder="Label (optional)"
+                            className="w-32 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a1d24] px-2 py-1 text-xs focus:border-[var(--accent)] focus:outline-none"
+                          />
+                          <div className="flex items-center gap-1 text-xs font-mono tabular-nums">
+                            <span className="text-slate-400">Start</span>
+                            <input
+                              type="number"
+                              step={0.1}
+                              min={0}
+                              value={cue.startSec}
+                              onChange={(e) => updateCue(idx, { startSec: Number(e.target.value) || 0 })}
+                              className="w-16 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a1d24] px-2 py-1 text-xs"
+                            />
+                            <span className="text-slate-400 ml-1">End</span>
+                            <input
+                              type="number"
+                              step={0.1}
+                              min={0}
+                              value={cue.endSec}
+                              onChange={(e) => updateCue(idx, { endSec: Number(e.target.value) || 0 })}
+                              className="w-16 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a1d24] px-2 py-1 text-xs"
+                            />
+                          </div>
+                          {syncAudioRef.current && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (syncAudioRef.current) {
+                                  syncAudioRef.current.currentTime = cue.startSec;
+                                  void syncAudioRef.current.play();
+                                }
+                              }}
+                              className="text-xs text-[var(--accent)] hover:underline ml-auto"
+                            >
+                              Preview
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => removeCue(idx)}
+                            className="p-1 text-slate-400 hover:text-red-500 transition-colors"
+                            aria-label="Remove cue"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={cue.text}
+                          onChange={(e) => updateCue(idx, { text: e.target.value })}
+                          placeholder="Enter sentence, verse, or lyric line..."
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a1d24] px-3 py-1.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+                        />
+                      </div>
+                    );
+                  })}
+                  {cues.length === 0 && (
+                    <div className="py-8 text-center text-xs text-slate-500">
+                      No text cues yet. Paste your transcript above or upload an .SRT / .LRC file.
+                    </div>
+                  )}
+                </div>
+
+                {/* Save Button */}
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setStudioTab('library')}
+                    className="rounded-full px-5 py-2.5 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSave()}
+                    disabled={saving || uploadingMedia}
+                    className="inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-6 py-2.5 text-sm font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 transition-colors"
+                  >
+                    <Check className="h-4 w-4" />
+                    {saving ? 'Saving...' : editingNew ? 'Publish Session' : 'Save Changes'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: Global Template Branding */}
+      {studioTab === 'branding' && (
+        <div className="max-w-2xl rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-5">
+          <div className="flex items-center gap-2.5">
+            <Palette className="h-5 w-5 text-[var(--accent)]" />
+            <h2 className="font-display text-lg font-semibold">Customize Your Template Branding</h2>
+          </div>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            Update the name, welcome message, announcement banner, and default Google color theme shown to everyone you share this app with.
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                App Name
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                value={brandDraft.appName}
+                onChange={(e) => setBrandDraft((p) => ({ ...p, appName: e.target.value }))}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                Church / Ministry Name
+              </label>
+              <input
+                type="text"
+                maxLength={100}
+                value={brandDraft.organization || ''}
+                onChange={(e) => setBrandDraft((p) => ({ ...p, organization: e.target.value }))}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+              Tagline
+            </label>
+            <input
+              type="text"
+              maxLength={180}
+              value={brandDraft.tagline || ''}
+              onChange={(e) => setBrandDraft((p) => ({ ...p, tagline: e.target.value }))}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+              Welcome Message
+            </label>
+            <textarea
+              rows={2}
+              maxLength={600}
+              value={brandDraft.welcomeMessage || ''}
+              onChange={(e) => setBrandDraft((p) => ({ ...p, welcomeMessage: e.target.value }))}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+              Optional Daily Announcement Banner
+            </label>
+            <input
+              type="text"
+              maxLength={300}
+              value={brandDraft.announcement || ''}
+              onChange={(e) => setBrandDraft((p) => ({ ...p, announcement: e.target.value }))}
+              placeholder="Leave empty to hide banner"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-2">
+              Default Color Theme
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {COLOR_THEMES.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setBrandDraft((p) => ({ ...p, defaultColorTheme: t.id as ColorTheme }))}
+                  className={`inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium border transition-colors ${
+                    brandDraft.defaultColorTheme === t.id
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                      : 'border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  <span className="h-3.5 w-3.5 rounded-full" style={{ backgroundColor: t.swatch }} />
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+            <a
+              href={`/api/export-android-kit?appName=${encodeURIComponent(brandDraft.appName || 'Selah')}&packageId=com.selah.dailyprayer`}
+              className="inline-flex items-center gap-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-4 py-2.5 text-xs font-medium transition-colors"
+            >
+              <Download className="h-4 w-4" />
+              Download Offline Android APK Kit (.zip)
+            </a>
+            <button
+              onClick={() => void handleSaveBranding()}
+              disabled={saving}
+              className="rounded-full bg-[var(--accent)] px-6 py-2.5 text-sm font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 transition-colors"
+            >
+              {saving ? 'Saving...' : 'Save Branding'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

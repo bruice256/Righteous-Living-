@@ -1,0 +1,12 @@
+{
+  "appId": "com.selah.dailyprayer",
+  "appName": "Selah",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#1a73e8",
+    "allowMixedContent": false
+  }
+}

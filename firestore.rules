@@ -1,0 +1,404 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Security Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'bruicetalentampereza@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidCategory(cat) {
+      return cat in ['meditation', 'devotion', 'prayer', 'bible', 'bible_story', 'song', 'video', 'resource'];
+    }
+
+    function isValidMediaType(mt) {
+      return mt in ['audio', 'video', 'document', 'none'];
+    }
+
+    function isValidAmbient(amb) {
+      return amb in ['none', 'warm_pad', 'soft_rain', 'dawn_chime', 'gentle_drone'];
+    }
+
+    function isValidTheme(theme) {
+      return theme in ['blue', 'olive', 'amber', 'plum', 'rose'];
+    }
+
+    function isValidSafeUrl(url, maxLen) {
+      return url is string && url.size() <= maxLen && (
+        url == '' ||
+        url.matches('^https://.*') ||
+        url.matches('^http://.*') ||
+        url.matches('^/api/.*') ||
+        url.matches('^/src/assets/.*')
+      );
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidContentItem(data) {
+      return data.keys().hasAll([
+        'id', 'title', 'category', 'publishDate', 'mediaType',
+        'durationSec', 'published', 'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'title', 'subtitle', 'category', 'publishDate', 'speaker',
+        'scriptureRef', 'summary', 'durationSec', 'mediaType', 'mediaUrl',
+        'downloadUrl', 'coverImageUrl', 'fileName', 'fileSizeBytes', 'mimeType',
+        'cues', 'ambientPreset', 'published', 'featured', 'createdBy',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+      && isValidOptionalString(data, 'subtitle', 240)
+      && isValidCategory(data.category)
+      && data.publishDate is string && data.publishDate.size() == 10 && data.publishDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+      && isValidOptionalString(data, 'speaker', 100)
+      && isValidOptionalString(data, 'scriptureRef', 120)
+      && isValidOptionalString(data, 'summary', 1500)
+      && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400
+      && isValidMediaType(data.mediaType)
+      && (!('mediaUrl' in data) || isValidSafeUrl(data.mediaUrl, 500))
+      && (!('downloadUrl' in data) || isValidSafeUrl(data.downloadUrl, 500))
+      && (!('coverImageUrl' in data) || isValidSafeUrl(data.coverImageUrl, 500))
+      && isValidOptionalString(data, 'fileName', 200)
+      && isValidOptionalNumber(data, 'fileSizeBytes', 0, 524288000)
+      && isValidOptionalString(data, 'mimeType', 120)
+      && (!('cues' in data) || (data.cues is list && data.cues.size() <= 200 && (data.cues.size() == 0 || data.cues[0] is map)))
+      && (!('ambientPreset' in data) || isValidAmbient(data.ambientPreset))
+      && data.published is bool
+      && isValidOptionalBool(data, 'featured')
+      && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAppSettings(data) {
+      return data.keys().hasAll(['appName', 'defaultColorTheme', 'updatedBy', 'updatedAt'])
+      && data.keys().hasOnly([
+        'appName', 'tagline', 'organization', 'welcomeMessage',
+        'announcement', 'defaultColorTheme', 'contactUrl', 'updatedBy', 'updatedAt'
+      ])
+      && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 80
+      && isValidOptionalString(data, 'tagline', 180)
+      && isValidOptionalString(data, 'organization', 100)
+      && isValidOptionalString(data, 'welcomeMessage', 600)
+      && isValidOptionalString(data, 'announcement', 300)
+      && isValidTheme(data.defaultColorTheme)
+      && (!('contactUrl' in data) || isValidSafeUrl(data.contactUrl, 240))
+      && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['updatedAt'])
+      && data.keys().hasOnly([
+        'displayName', 'colorTheme', 'appearanceMode', 'fontFamily', 'fontSize',
+        'animationsEnabled', 'autoScroll', 'autoAdvance', 'ambientPreset',
+        'ambientVolume', 'reminderEnabled', 'reminderTime', 'streakCount',
+        'completedCount', 'lastActiveDate', 'updatedAt'
+      ])
+      && isValidOptionalString(data, 'displayName', 80)
+      && (!('colorTheme' in data) || isValidTheme(data.colorTheme))
+      && (!('appearanceMode' in data) || data.appearanceMode in ['system', 'light', 'dark'])
+      && (!('fontFamily' in data) || data.fontFamily in ['sans', 'serif'])
+      && (!('fontSize' in data) || data.fontSize in ['sm', 'md', 'lg', 'xl'])
+      && isValidOptionalBool(data, 'animationsEnabled')
+      && isValidOptionalBool(data, 'autoScroll')
+      && isValidOptionalBool(data, 'autoAdvance')
+      && (!('ambientPreset' in data) || isValidAmbient(data.ambientPreset))
+      && isValidOptionalNumber(data, 'ambientVolume', 0, 1)
+      && isValidOptionalBool(data, 'reminderEnabled')
+      && isValidOptionalString(data, 'reminderTime', 10)
+      && isValidOptionalNumber(data, 'streakCount', 0, 100000)
+      && isValidOptionalNumber(data, 'completedCount', 0, 1000000)
+      && isValidOptionalString(data, 'lastActiveDate', 10)
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidJournalEntry(data) {
+      return data.keys().hasAll(['id', 'note', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['id', 'contentId', 'contentTitle', 'note', 'mood', 'createdAt', 'updatedAt'])
+      && isValidId(data.id)
+      && isValidOptionalString(data, 'contentId', 128)
+      && isValidOptionalString(data, 'contentTitle', 140)
+      && data.note is string && data.note.size() >= 1 && data.note.size() <= 4000
+      && (!('mood' in data) || data.mood in ['peaceful', 'grateful', 'hopeful', 'seeking', 'heavy'])
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidBookmark(data) {
+      return data.keys().hasAll(['contentId', 'createdAt'])
+      && data.keys().hasOnly(['contentId', 'title', 'category', 'createdAt'])
+      && isValidId(data.contentId)
+      && isValidOptionalString(data, 'title', 140)
+      && isValidOptionalString(data, 'category', 32)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidProgress(data) {
+      return data.keys().hasAll(['contentId', 'positionSec', 'completed', 'updatedAt'])
+      && data.keys().hasOnly(['contentId', 'positionSec', 'durationSec', 'completed', 'updatedAt'])
+      && isValidId(data.contentId)
+      && data.positionSec is number && data.positionSec >= 0 && data.positionSec <= 86400
+      && isValidOptionalNumber(data, 'durationSec', 0, 86400)
+      && data.completed is bool
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPrayerRequest(data) {
+      return data.keys().hasAll(['id', 'authorId', 'authorName', 'isAnonymous', 'body', 'category', 'createdAt'])
+      && data.keys().hasOnly(['id', 'authorId', 'authorName', 'isAnonymous', 'body', 'category', 'createdAt'])
+      && isValidId(data.id)
+      && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128
+      && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+      && data.isAnonymous is bool
+      && data.body is string && data.body.size() >= 5 && data.body.size() <= 1000
+      && data.category in ['thanksgiving', 'healing', 'guidance', 'family', 'world', 'other']
+      && data.createdAt is timestamp;
+    }
+
+    function isValidPrayerAmen(data) {
+      return data.keys().hasAll(['userId', 'createdAt'])
+      && data.keys().hasOnly(['userId', 'createdAt'])
+      && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+      && data.createdAt is timestamp;
+    }
+
+    // ---------- Admins (managed outside client) ----------
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isOwner());
+      allow list, write: if false;
+    }
+
+    // ---------- Content Library ----------
+    match /content/{contentId} {
+      allow get: if isValidId(contentId) && (existing().published == true || isOwner());
+      allow list: if existing().published == true || isOwner();
+
+      allow create: if isOwner()
+        && isValidId(contentId)
+        && isValidContentItem(incoming())
+        && incoming().id == contentId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner()
+        && isValidId(contentId)
+        && isValidContentItem(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'subtitle', 'category', 'publishDate', 'speaker',
+          'scriptureRef', 'summary', 'durationSec', 'mediaType', 'mediaUrl',
+          'downloadUrl', 'coverImageUrl', 'fileName', 'fileSizeBytes', 'mimeType',
+          'cues', 'ambientPreset', 'published', 'featured', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner() && isValidId(contentId);
+    }
+
+    // ---------- Global App Template Settings ----------
+    match /appConfig/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if false;
+
+      allow create: if isOwner()
+        && isValidId(configId)
+        && isValidAppSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner()
+        && isValidId(configId)
+        && isValidAppSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'appName', 'tagline', 'organization', 'welcomeMessage',
+          'announcement', 'defaultColorTheme', 'contactUrl', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // ---------- Private User Data ----------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'colorTheme', 'appearanceMode', 'fontFamily', 'fontSize',
+          'animationsEnabled', 'autoScroll', 'autoAdvance', 'ambientPreset',
+          'ambientVolume', 'reminderEnabled', 'reminderTime', 'streakCount',
+          'completedCount', 'lastActiveDate', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      match /journal/{entryId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(entryId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(entryId)
+          && request.auth.uid == userId
+          && isValidJournalEntry(incoming())
+          && incoming().id == entryId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(entryId)
+          && request.auth.uid == userId
+          && isValidJournalEntry(incoming())
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'contentId', 'contentTitle', 'note', 'mood', 'updatedAt'
+          ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(entryId) && request.auth.uid == userId;
+      }
+
+      match /bookmarks/{contentId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(contentId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(contentId)
+          && request.auth.uid == userId
+          && isValidBookmark(incoming())
+          && incoming().contentId == contentId
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(contentId) && request.auth.uid == userId;
+      }
+
+      match /progress/{contentId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(contentId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(contentId)
+          && request.auth.uid == userId
+          && isValidProgress(incoming())
+          && incoming().contentId == contentId
+          && incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(contentId)
+          && request.auth.uid == userId
+          && isValidProgress(incoming())
+          && incoming().contentId == existing().contentId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'positionSec', 'durationSec', 'completed', 'updatedAt'
+          ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(contentId) && request.auth.uid == userId;
+      }
+    }
+
+    // ---------- Community Prayer Wall ----------
+    match /prayerRequests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if existing().body is string;
+
+      allow create: if isVerifiedUser()
+        && isValidId(requestId)
+        && isValidPrayerRequest(incoming())
+        && incoming().id == requestId
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if isOwner()
+        && isValidId(requestId)
+        && isValidPrayerRequest(incoming())
+        && incoming().id == existing().id
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'isAnonymous', 'body', 'category']);
+
+      allow delete: if isValidId(requestId) && isVerifiedUser() && (existing().authorId == request.auth.uid || isOwner());
+
+      match /amens/{userId} {
+        allow get: if isValidId(requestId) && isValidId(userId);
+        allow list: if isValidId(requestId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(requestId)
+          && isValidId(userId)
+          && request.auth.uid == userId
+          && isValidPrayerAmen(incoming())
+          && incoming().userId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/prayerRequests/$(requestId));
+
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(requestId) && isValidId(userId) && request.auth.uid == userId;
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Selah — Daily Prayer & Audio Sanctuary",
+  "description": "A customizable Pray As You Go style platform template with perfectly aligned audio-text playback for daily meditation, devotion, prayer, Bible readings, Bible stories, gospel songs, videos, and resources, plus owner upload tools and offline Android PWA support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

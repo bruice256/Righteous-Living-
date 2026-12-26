@@ -335,7 +335,7 @@ service cloud.firestore {
         && incoming().fileName is string && incoming().fileName.size() <= 200
         && incoming().mimeType is string && incoming().mimeType.size() <= 120
         && incoming().sizeBytes is number && incoming().sizeBytes >= 0 && incoming().sizeBytes <= 25000000
-        && incoming().chunkCount is number && incoming().chunkCount >= 1 && incoming().chunkCount <= 60;
+        && incoming().chunkCount is number && incoming().chunkCount >= 1 && incoming().chunkCount <= 200;
       allow delete: if isOwner() && isValidId(mediaId);
 
       match /chunks/{chunkId} {
@@ -344,7 +344,7 @@ service cloud.firestore {
           && isValidId(mediaId)
           && incoming().keys().hasAll(['index', 'data'])
           && incoming().keys().hasOnly(['index', 'data'])
-          && incoming().index is number && incoming().index >= 0 && incoming().index < 60
+          && incoming().index is number && incoming().index >= 0 && incoming().index < 200
           && incoming().data is string && incoming().data.size() <= 900000;
         allow delete: if isOwner() && isValidId(mediaId);
       }

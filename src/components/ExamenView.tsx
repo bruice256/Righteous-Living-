@@ -34,6 +34,7 @@ import {
 import {
   isFirestoreMediaUrl,
   loadFirestoreMediaBlob,
+  probeMediaDuration,
   uploadMediaToFirestore,
 } from '../lib/firestoreMedia';
 import { ensureFreshAuthToken, extractFriendlyErrorMessage } from '../lib/firebase';
@@ -98,6 +99,8 @@ export function ExamenView({
   const [edCues, setEdCues] = useState<TranscriptCue[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [uploadStatus, setUploadStatus] = useState('');
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const [edSaving, setEdSaving] = useState(false);
   const [edError, setEdError] = useState('');
 
@@ -283,25 +286,24 @@ export function ExamenView({
 
   const handleAudioFile = async (file: File | undefined) => {
     if (!file) return;
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
     setEdError('');
     setUploading(true);
-    setUploadPct(0);
+    setUploadPct(2);
+    setUploadStatus('Preparing file…');
     try {
-      await ensureFreshAuthToken(false);
-      const uploaded = await uploadMediaToFirestore(file, (pct) => setUploadPct(pct));
-      const tempUrl = URL.createObjectURL(file);
-      let detectedDur = edDurationSec;
-      try {
-        detectedDur = await new Promise<number>((resolve) => {
-          const el = document.createElement('audio');
-          el.preload = 'metadata';
-          el.onloadedmetadata = () => resolve(Number.isFinite(el.duration) ? Math.round(el.duration) : edDurationSec);
-          el.onerror = () => resolve(edDurationSec);
-          el.src = tempUrl;
-        });
-      } finally {
-        URL.revokeObjectURL(tempUrl);
-      }
+      const uploaded = await uploadMediaToFirestore(
+        file,
+        (pct) => setUploadPct(pct),
+        {
+          signal: controller.signal,
+          onStatus: (status) => setUploadStatus(status),
+        },
+      );
+      const detectedDur = await probeMediaDuration(file, 'audio', edDurationSec, 5000);
       setEdMediaUrl(uploaded.mediaUrl);
       setEdFileName(uploaded.fileName);
       setEdFileSize(uploaded.sizeBytes);
@@ -309,10 +311,18 @@ export function ExamenView({
       setEdChunkCount(uploaded.chunkCount);
       if (detectedDur > 0) setEdDurationSec(detectedDur);
     } catch (err) {
-      setEdError(extractFriendlyErrorMessage(err, 'Audio upload failed.'));
+      if ((err as { name?: string })?.name === 'AbortError') {
+        setEdError('Upload cancelled.');
+      } else {
+        setEdError(extractFriendlyErrorMessage(err, 'Audio upload failed.'));
+      }
     } finally {
+      if (uploadAbortRef.current === controller) {
+        uploadAbortRef.current = null;
+      }
       setUploading(false);
       setUploadPct(null);
+      setUploadStatus('');
     }
   };
 
@@ -545,15 +555,28 @@ export function ExamenView({
               <div className="flex flex-wrap gap-2">
                 <label className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] px-3.5 py-1.5 text-xs font-medium cursor-pointer">
                   <Upload className="h-3.5 w-3.5" />
-                  {uploading ? `Uploading${uploadPct !== null ? ` ${uploadPct}%` : '...'}` : edMediaUrl ? 'Replace Audio' : 'Upload Audio'}
+                  {uploading ? `${uploadStatus || 'Uploading…'}${uploadPct !== null ? ` (${uploadPct}%)` : ''}` : edMediaUrl ? 'Replace Audio' : 'Upload Audio'}
                   <input
                     type="file"
                     accept="audio/*,.mp3,.m4a,.wav,.ogg"
                     className="hidden"
                     disabled={uploading}
-                    onChange={(e) => void handleAudioFile(e.target.files?.[0])}
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0];
+                      e.target.value = '';
+                      void handleAudioFile(picked);
+                    }}
                   />
                 </label>
+                {uploading && (
+                  <button
+                    type="button"
+                    onClick={() => uploadAbortRef.current?.abort()}
+                    className="rounded-full bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
+                  >
+                    Cancel
+                  </button>
+                )}
                 <label className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 px-3.5 py-1.5 text-xs font-medium cursor-pointer">
                   <FileText className="h-3.5 w-3.5" />
                   {edCues.length > 0 ? `SRT Loaded (${edCues.length} lines)` : 'Import .SRT/.VTT/.LRC'}
@@ -574,6 +597,14 @@ export function ExamenView({
                   </button>
                 )}
               </div>
+              {uploading && uploadPct !== null && (
+                <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                  <div
+                    className="h-full bg-[var(--accent)] transition-all duration-300 rounded-full"
+                    style={{ width: `${Math.max(4, uploadPct)}%` }}
+                  />
+                </div>
+              )}
               {edFileName && (
                 <p className="text-[11px] text-slate-500 truncate">
                   Attached: {edFileName}{edFileSize > 0 ? ` (${formatBytes(edFileSize)})` : ''}

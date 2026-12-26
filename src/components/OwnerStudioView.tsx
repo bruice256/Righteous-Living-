@@ -18,6 +18,8 @@ import {
   ArrowLeft,
   Download,
   Palette,
+  Loader2,
+  X,
 } from 'lucide-react';
 import type {
   AmbientPreset,
@@ -55,12 +57,14 @@ import {
   compressCoverImageToDataUrl,
   isFirestoreMediaUrl,
   loadFirestoreMediaBlob,
+  probeMediaDuration,
   uploadMediaToFirestore,
 } from '../lib/firestoreMedia';
 import { AuthPanel } from './AuthPanel';
 import { SafeImage } from './SafeImage';
 
 interface OwnerStudioViewProps {
+  authReady?: boolean;
   isSignedIn: boolean;
   isOwner: boolean;
   userEmail?: string | null;
@@ -115,6 +119,7 @@ function createEmptyDraft(ownerUid: string): Omit<ContentItem, 'createdAt' | 'up
 }
 
 export function OwnerStudioView({
+  authReady = true,
   isSignedIn,
   isOwner,
   userEmail,
@@ -141,6 +146,8 @@ export function OwnerStudioView({
   const [rawTextPaste, setRawTextPaste] = useState('');
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadStatus, setUploadStatus] = useState('');
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const [uploadingCover, setUploadingCover] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -204,6 +211,15 @@ export function OwnerStudioView({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   });
+
+  if (!authReady) {
+    return (
+      <div className="max-w-md mx-auto py-20 px-4 flex flex-col items-center justify-center text-center gap-3">
+        <Loader2 className="h-7 w-7 animate-spin text-[var(--accent)]" />
+        <p className="text-sm text-slate-600 dark:text-slate-400">Restoring your session…</p>
+      </div>
+    );
+  }
 
   if (!isSignedIn) {
     return (
@@ -357,36 +373,37 @@ export function OwnerStudioView({
     setStudioTab('editor');
   };
 
+  const handleCancelUpload = () => {
+    uploadAbortRef.current?.abort();
+  };
+
   const handleMediaFileSelected = async (file: File | undefined) => {
     if (!file) return;
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
     setUploadError('');
     setUploadingMedia(true);
-    setUploadProgress(0);
+    setUploadProgress(2);
+    setUploadStatus('Preparing file…');
     try {
-      await ensureFreshAuthToken(false);
-      const uploaded = await uploadMediaToFirestore(file, (pct) => setUploadProgress(pct));
+      const uploaded = await uploadMediaToFirestore(
+        file,
+        (pct) => setUploadProgress(pct),
+        {
+          signal: controller.signal,
+          onStatus: (status) => setUploadStatus(status),
+        },
+      );
       let detectedType: MediaType = draft.mediaType;
       if (uploaded.mimeType.startsWith('audio/')) detectedType = 'audio';
       else if (uploaded.mimeType.startsWith('video/')) detectedType = 'video';
       else detectedType = 'document';
 
-      // Probe duration locally for audio/video
       let detectedDuration = draft.durationSec;
       if (detectedType === 'audio' || detectedType === 'video') {
-        const tempUrl = URL.createObjectURL(file);
-        try {
-          detectedDuration = await new Promise<number>((resolve) => {
-            const el = document.createElement(detectedType === 'video' ? 'video' : 'audio');
-            el.preload = 'metadata';
-            el.onloadedmetadata = () => {
-              resolve(Number.isFinite(el.duration) ? Math.round(el.duration) : draft.durationSec);
-            };
-            el.onerror = () => resolve(draft.durationSec);
-            el.src = tempUrl;
-          });
-        } finally {
-          URL.revokeObjectURL(tempUrl);
-        }
+        detectedDuration = await probeMediaDuration(file, detectedType, draft.durationSec, 5000);
       }
 
       setDraft((prev) => ({
@@ -401,10 +418,18 @@ export function OwnerStudioView({
         durationSec: detectedDuration || prev.durationSec,
       }));
     } catch (err) {
-      setUploadError(extractFriendlyErrorMessage(err, 'Upload failed.'));
+      if ((err as { name?: string })?.name === 'AbortError') {
+        setUploadError('Upload cancelled. You can choose the file again anytime.');
+      } else {
+        setUploadError(extractFriendlyErrorMessage(err, 'Upload failed.'));
+      }
     } finally {
+      if (uploadAbortRef.current === controller) {
+        uploadAbortRef.current = null;
+      }
       setUploadingMedia(false);
       setUploadProgress(null);
+      setUploadStatus('');
     }
   };
 
@@ -997,33 +1022,58 @@ export function OwnerStudioView({
                 </p>
 
                 <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-[var(--accent)] px-4 py-6 text-center cursor-pointer transition-colors">
-                  <Upload className="h-6 w-6 text-[var(--accent)] mb-2" />
+                  {uploadingMedia ? (
+                    <Loader2 className="h-6 w-6 text-[var(--accent)] mb-2 animate-spin" />
+                  ) : (
+                    <Upload className="h-6 w-6 text-[var(--accent)] mb-2" />
+                  )}
                   <span className="text-sm font-medium">
                     {uploadingMedia
-                      ? `Uploading to cloud${uploadProgress !== null ? ` (${uploadProgress}%)` : '...'}`
+                      ? `${uploadStatus || 'Uploading to cloud…'}${uploadProgress !== null ? ` (${uploadProgress}%)` : ''}`
                       : draft.mediaUrl
                         ? 'Replace uploaded file'
                         : 'Choose audio, video, or resource file'}
                   </span>
                   {uploadingMedia && uploadProgress !== null && (
-                    <span className="mt-2 h-1.5 w-full max-w-[200px] rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                    <span className="mt-2.5 h-2 w-full max-w-[220px] rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
                       <span
-                        className="block h-full bg-[var(--accent)] transition-all duration-150"
-                        style={{ width: `${uploadProgress}%` }}
+                        className="block h-full bg-[var(--accent)] transition-all duration-300 rounded-full"
+                        style={{ width: `${Math.max(4, uploadProgress)}%` }}
                       />
                     </span>
                   )}
-                  <span className="mt-1 text-xs text-slate-500">
-                    {draft.fileName ? `${draft.fileName}${draft.fileSizeBytes ? ` (${formatBytes(draft.fileSizeBytes)})` : ''}` : 'Uploads directly to cloud — plays on every Android APK'}
+                  <span className="mt-1.5 text-xs text-slate-500">
+                    {uploadingMedia
+                      ? 'Keep this screen open until it reaches 100%'
+                      : draft.fileName
+                        ? `${draft.fileName}${draft.fileSizeBytes ? ` (${formatBytes(draft.fileSizeBytes)})` : ''}`
+                        : 'Uploads directly to cloud — plays on every Android APK'}
                   </span>
                   <input
                     type="file"
                     accept="audio/*,video/*,.pdf,.epub,.txt,.mp3,.m4a,.wav,.ogg,.mp4,.webm"
                     className="hidden"
                     disabled={uploadingMedia}
-                    onChange={(e) => void handleMediaFileSelected(e.target.files?.[0])}
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0];
+                      e.target.value = '';
+                      void handleMediaFileSelected(picked);
+                    }}
                   />
                 </label>
+
+                {uploadingMedia && (
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={handleCancelUpload}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-4 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Cancel upload
+                    </button>
+                  </div>
+                )}
 
                 {draft.mediaUrl && (
                   <div className="flex items-center justify-between text-xs bg-[var(--surface-tint)] rounded-xl px-3.5 py-2.5">

@@ -114,9 +114,12 @@ export async function ensureFreshAuthToken(forceRefresh = false): Promise<void> 
   const user = auth.currentUser;
   if (!user) return;
   try {
-    await user.getIdToken(forceRefresh);
+    await Promise.race([
+      user.getIdToken(forceRefresh),
+      new Promise<void>((resolve) => setTimeout(resolve, 10000)),
+    ]);
   } catch {
-    // Ignore transient token refresh failures when offline
+    // Ignore transient token refresh failures when offline or on slow connections
   }
 }
 

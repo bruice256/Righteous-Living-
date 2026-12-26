@@ -1780,6 +1780,7 @@ function RighteousLivingApp() {
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             >
               <ChatView
+                authReady={authReady}
                 user={user}
                 emailVerified={emailVerifiedFlag || Boolean(user?.emailVerified)}
                 onGoogleSignIn={handleSignIn}
@@ -1904,9 +1905,11 @@ function RighteousLivingApp() {
                   </div>
                 ) : (
                   <div className="rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center text-sm text-slate-500">
-                    {user
-                      ? 'No bookmarks yet. Tap the bookmark icon on any session to save it here.'
-                      : 'Sign in from Settings to sync your bookmarks across devices.'}
+                    {!authReady
+                      ? 'Loading bookmarks…'
+                      : user
+                        ? 'No bookmarks yet. Tap the bookmark icon on any session to save it here.'
+                        : 'Sign in from Settings to sync your bookmarks across devices.'}
                   </div>
                 )
               )}
@@ -1923,6 +1926,7 @@ function RighteousLivingApp() {
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             >
               <OwnerStudioView
+                authReady={authReady}
                 isSignedIn={Boolean(user)}
                 isOwner={isOwner}
                 userEmail={user?.email}
@@ -1959,6 +1963,7 @@ function RighteousLivingApp() {
                 offlineCount={offlineRecords.length}
                 offlineBytes={offlineBytes}
                 onClearOffline={handleClearOffline}
+                authReady={authReady}
                 isSignedIn={Boolean(user)}
                 userEmail={user?.email}
                 userName={user?.displayName}

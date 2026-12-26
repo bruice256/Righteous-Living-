@@ -21,6 +21,7 @@ import {
   BellOff,
   Check,
   Info,
+  Loader2,
   LogOut,
   MessageCircle,
   Mic,
@@ -65,6 +66,7 @@ import { AuthPanel } from './AuthPanel';
 import { parseBibleRefSegments, type BibleRefTarget } from '../lib/bibleRefParser';
 
 interface ChatViewProps {
+  authReady?: boolean;
   user: User | null;
   emailVerified: boolean;
   onGoogleSignIn: () => Promise<void> | void;
@@ -159,6 +161,7 @@ function VoiceNoteBubble({
 }
 
 export function ChatView({
+  authReady = true,
   user,
   emailVerified,
   onGoogleSignIn,
@@ -857,6 +860,15 @@ export function ChatView({
       setModalError('Could not leave this conversation.');
     }
   };
+
+  if (!authReady) {
+    return (
+      <div className="max-w-md mx-auto py-20 px-4 flex flex-col items-center justify-center text-center gap-3">
+        <Loader2 className="h-7 w-7 animate-spin text-[var(--accent)]" />
+        <p className="text-sm text-slate-600 dark:text-slate-400">Restoring your session…</p>
+      </div>
+    );
+  }
 
   // Signed-out gentle gate
   if (!user) {

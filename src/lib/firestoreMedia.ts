@@ -7,10 +7,18 @@ import {
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, ensureFreshAuthToken, isPermissionDeniedError } from './firebase';
 
-const RAW_CHUNK_BYTES = 520 * 1024; // ~693 KB base64 (< 1 MiB Firestore doc limit)
+const RAW_CHUNK_BYTES = 128 * 1024; // ~171 KB base64 — responsive progress on slow mobile connections
+const MAX_CHUNKS = 200; // Matches firestore.rules mediaFiles.chunkCount <= 200
+const CHUNK_TIMEOUT_MS = 45000; // Never hang silently on stalled mobile sockets
+const CHUNK_MAX_RETRIES = 2;
 export const MAX_FREE_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB per file
+
+export interface UploadMediaOptions {
+  signal?: AbortSignal;
+  onStatus?: (status: string) => void;
+}
 
 const IDB_NAME = 'selah_media_blobs_v1';
 const IDB_STORE = 'blobs';
@@ -149,13 +157,164 @@ export async function compressCoverImageToDataUrl(file: File): Promise<string> {
   }
 }
 
+function createAbortError(): Error {
+  const err = new Error('Upload cancelled.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string, signal?: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(createAbortError());
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(message));
+    }, timeoutMs);
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    promise.then(
+      (val) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(val);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      },
+    );
+  });
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function writeDocWithRetry(
+  writeFn: () => Promise<void>,
+  label: string,
+  options?: UploadMediaOptions,
+): Promise<void> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= CHUNK_MAX_RETRIES; attempt++) {
+    throwIfAborted(options?.signal);
+    if (attempt > 0) {
+      options?.onStatus?.(`Retrying ${label} (${attempt + 1}/${CHUNK_MAX_RETRIES + 1})…`);
+      await sleep(attempt === 1 ? 1200 : 2600, options?.signal);
+    }
+    try {
+      await withTimeout(
+        writeFn(),
+        CHUNK_TIMEOUT_MS,
+        `Upload timed out while sending ${label}. Please check your internet speed and try again, or paste a direct HTTPS link for large files.`,
+        options?.signal,
+      );
+      return;
+    } catch (err) {
+      lastErr = err;
+      if ((err as { name?: string })?.name === 'AbortError' || options?.signal?.aborted) {
+        throw createAbortError();
+      }
+      if (isPermissionDeniedError(err) && attempt < CHUNK_MAX_RETRIES) {
+        options?.onStatus?.('Refreshing sign-in session…');
+        await ensureFreshAuthToken(true);
+        continue;
+      }
+      if (attempt >= CHUNK_MAX_RETRIES) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Upload failed. Please try again.');
+}
+
 /**
- * Uploads any audio, video, or PDF file directly to Firestore in safe ~520 KB chunks.
+ * Safely probes local audio/video duration with a hard timeout so WebView
+ * metadata quirks can never hang after an upload completes.
+ */
+export async function probeMediaDuration(
+  file: File,
+  mediaType: 'audio' | 'video',
+  fallbackSec = 0,
+  timeoutMs = 5000,
+): Promise<number> {
+  const tempUrl = URL.createObjectURL(file);
+  try {
+    return await new Promise<number>((resolve) => {
+      const el = document.createElement(mediaType === 'video' ? 'video' : 'audio');
+      el.preload = 'metadata';
+      let done = false;
+      const finish = (sec: number) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        el.onloadedmetadata = null;
+        el.onerror = null;
+        resolve(sec);
+      };
+      const timer = setTimeout(() => finish(fallbackSec), timeoutMs);
+      el.onloadedmetadata = () => {
+        finish(Number.isFinite(el.duration) && el.duration > 0 ? Math.round(el.duration) : fallbackSec);
+      };
+      el.onerror = () => finish(fallbackSec);
+      el.src = tempUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(tempUrl);
+  }
+}
+
+/**
+ * Uploads any audio, video, or PDF file directly to Firestore in small ~128 KB chunks.
  * 100% free on Firebase Starter Tier — NO paid Storage upgrade, NO credit card needed!
+ * Includes immediate progress feedback, per-chunk timeouts, retries, token refresh, and cancel support.
  */
 export async function uploadMediaToFirestore(
   file: File,
   onProgress?: (pct: number) => void,
+  options?: UploadMediaOptions,
 ): Promise<{
   mediaId: string;
   mediaUrl: string;
@@ -168,39 +327,102 @@ export async function uploadMediaToFirestore(
   if (file.size > MAX_FREE_UPLOAD_BYTES) {
     throw new Error('File is larger than 20 MB. Please compress it or paste a direct HTTPS link below.');
   }
-  const arrayBuffer = await file.arrayBuffer();
+  if (file.size === 0) {
+    throw new Error('Selected file appears to be empty. Please choose another file.');
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error('You appear to be offline. Connect to the internet to upload files.');
+  }
+
+  throwIfAborted(options?.signal);
+  options?.onStatus?.('Preparing file…');
+  onProgress?.(2);
+
+  await ensureFreshAuthToken(false);
+  throwIfAborted(options?.signal);
+
+  let arrayBuffer: ArrayBuffer;
+  try {
+    arrayBuffer = await withTimeout(
+      file.arrayBuffer(),
+      20000,
+      'Could not read the selected file from your device. Please try picking it again.',
+      options?.signal,
+    );
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError') throw err;
+    throw new Error(
+      err instanceof Error ? err.message : 'Could not read the selected file from your device.',
+    );
+  }
+
   const bytes = new Uint8Array(arrayBuffer);
-  const chunkCount = Math.max(1, Math.ceil(bytes.length / RAW_CHUNK_BYTES));
+  // Keep chunks responsive (~128 KB raw) while guaranteeing we never exceed MAX_CHUNKS
+  const chunkBytes = Math.max(RAW_CHUNK_BYTES, Math.ceil(bytes.length / MAX_CHUNKS));
+  const chunkCount = Math.max(1, Math.ceil(bytes.length / chunkBytes));
   const mediaId = `mf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const mimeType = inferMimeType(file.name, file.type);
   const safeName = (file.name || 'media').slice(0, 180);
+  const writtenChunks: number[] = [];
 
-  // Write chunks sequentially with progress feedback
-  for (let i = 0; i < chunkCount; i++) {
-    const start = i * RAW_CHUNK_BYTES;
-    const end = Math.min(bytes.length, start + RAW_CHUNK_BYTES);
-    const slice = bytes.subarray(start, end);
-    const b64 = uint8ToBase64(slice);
-    await setDoc(doc(db, 'mediaFiles', mediaId, 'chunks', String(i)), {
-      index: i,
-      data: b64,
-    });
-    if (onProgress) {
-      onProgress(Math.round(((i + 1) / chunkCount) * 100));
+  onProgress?.(4);
+
+  try {
+    for (let i = 0; i < chunkCount; i++) {
+      throwIfAborted(options?.signal);
+      options?.onStatus?.(`Uploading part ${i + 1} of ${chunkCount}…`);
+      const start = i * chunkBytes;
+      const end = Math.min(bytes.length, start + chunkBytes);
+      const slice = bytes.subarray(start, end);
+      const b64 = uint8ToBase64(slice);
+
+      await writeDocWithRetry(
+        () =>
+          setDoc(doc(db, 'mediaFiles', mediaId, 'chunks', String(i)), {
+            index: i,
+            data: b64,
+          }),
+        `part ${i + 1} of ${chunkCount}`,
+        options,
+      );
+      writtenChunks.push(i);
+      const pct = Math.max(5, Math.min(96, Math.round(((i + 1) / chunkCount) * 95)));
+      onProgress?.(pct);
     }
-  }
 
-  await setDoc(doc(db, 'mediaFiles', mediaId), {
-    mediaId,
-    fileName: safeName,
-    mimeType,
-    sizeBytes: bytes.length,
-    chunkCount,
-    createdAt: serverTimestamp(),
-  });
+    throwIfAborted(options?.signal);
+    options?.onStatus?.('Finishing upload…');
+    onProgress?.(98);
+
+    await writeDocWithRetry(
+      () =>
+        setDoc(doc(db, 'mediaFiles', mediaId), {
+          mediaId,
+          fileName: safeName,
+          mimeType,
+          sizeBytes: bytes.length,
+          chunkCount,
+          createdAt: serverTimestamp(),
+        }),
+      'file details',
+      options,
+    );
+  } catch (err) {
+    // Best-effort cleanup of partial orphan chunks if cancelled or failed midway
+    if (writtenChunks.length > 0) {
+      void Promise.all(
+        writtenChunks.map((idx) =>
+          deleteDoc(doc(db, 'mediaFiles', mediaId, 'chunks', String(idx))).catch(() => undefined),
+        ),
+      );
+    }
+    throw err;
+  }
 
   // Also cache locally immediately so the owner can preview instantly with 0 reads
   await putCachedBlob(mediaId, new Blob([bytes], { type: mimeType }));
+  onProgress?.(100);
+  options?.onStatus?.('Upload complete!');
 
   const url = `firestore://${mediaId}`;
   return {

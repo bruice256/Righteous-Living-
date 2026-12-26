@@ -214,7 +214,7 @@ function parseFirestoreRestError(status: number, responseText: string): string {
         return 'Upload permission denied. Please verify your owner email address, sign out once, and sign back in.';
       }
       if (status === 429 || /quota/i.test(msg)) {
-        return 'Cloud daily upload quota reached for right now. Please try again later.';
+        return 'Daily free cloud write limit reached (resets at midnight Pacific Time). You can wait until reset or paste a direct HTTPS link below.';
       }
       return msg;
     }
@@ -225,7 +225,7 @@ function parseFirestoreRestError(status: number, responseText: string): string {
     return 'Upload permission denied. Please sign out once and sign back in with your owner account.';
   }
   if (status === 429) {
-    return 'Cloud daily upload quota reached for right now. Please try again later.';
+    return 'Daily free cloud write limit reached (resets at midnight Pacific Time). You can wait until reset or paste a direct HTTPS link below.';
   }
   if (status >= 500) {
     return 'Cloud server is temporarily busy. Please try again.';
@@ -516,7 +516,9 @@ export async function uploadMediaToFirestore(
       try {
         sliceBuf = await file.slice(start, end).arrayBuffer();
       } catch {
-        fatalError = new Error('Could not read the selected file from your device. Please pick it again.');
+        if (!fatalError) {
+          fatalError = new Error('Could not read the selected file from your device. Please pick it again.');
+        }
         localController.abort();
         return;
       }
@@ -539,7 +541,10 @@ export async function uploadMediaToFirestore(
           },
         });
       } catch (writeErr) {
-        fatalError = writeErr;
+        const isAbort = (writeErr as { name?: string })?.name === 'AbortError';
+        if (!fatalError || ((fatalError as { name?: string })?.name === 'AbortError' && !isAbort)) {
+          fatalError = writeErr;
+        }
         localController.abort();
         return;
       }
@@ -577,7 +582,8 @@ export async function uploadMediaToFirestore(
       signal: options?.signal,
     });
   } catch (err) {
-    if (writtenChunks.length > 0) {
+    const errStatus = (err as HttpError)?.status;
+    if (writtenChunks.length > 0 && errStatus !== 429) {
       const cleanupToken = tokenRef.value;
       void Promise.all(
         writtenChunks.map((idx) =>

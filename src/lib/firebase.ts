@@ -149,7 +149,7 @@ export function extractFriendlyErrorMessage(error: unknown, fallback = 'Somethin
     return 'You appear to be offline or the connection dropped. Please check your internet and try again.';
   }
   if (/quota|resource-exhausted/i.test(inner)) {
-    return 'Free cloud daily quota reached for right now. Please try again shortly.';
+    return 'Daily free cloud write limit reached. It resets at midnight Pacific Time — please try again after the reset.';
   }
   return inner.length > 220 ? `${inner.slice(0, 217)}...` : inner;
 }

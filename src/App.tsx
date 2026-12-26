@@ -74,18 +74,20 @@ import {
   testConnection,
 } from './lib/firebase';
 import {
-  CATEGORIES,
   CATEGORY_MAP,
   CREATOR_PROFILE,
   DEFAULT_APP_SETTINGS,
   DEFAULT_PREFS,
-  GENERATED_IMAGES,
+  LIBRARY_CATEGORIES,
+  TODAY_CHANNEL_LABELS,
   formatBytes,
   formatDisplayDate,
   formatTime,
   getTodayIsoDate,
   getWeekDates,
+  isTodayEligibleCategory,
   isValidSafeHref,
+  normalizeContentCategory,
   resolveMediaUrl,
   type AppSettings,
   type AppView,
@@ -109,7 +111,6 @@ import {
   saveItemOffline,
   type OfflineRecord,
 } from './lib/offlineCache';
-import { buildSampleTemplateItems } from './lib/sampleTemplate';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SafeImage } from './components/SafeImage';
@@ -224,17 +225,12 @@ function RighteousLivingApp() {
   const [amenCounts, setAmenCounts] = useState<Record<string, number>>({});
   const [myAmens, setMyAmens] = useState<Record<string, boolean>>({});
   const [selectedDateIso, setSelectedDateIso] = useState<string>(getTodayIsoDate());
-
-  // Built-in offline-first template sessions so the standalone APK always opens with rich playable content
-  const builtInOfflineItems = useMemo<ContentItem[]>(
-    () => buildSampleTemplateItems('builtin_offline').map((i) => ({ ...i, isBuiltInOffline: true })),
-    [],
-  );
+  const [prayerInitialSubTab, setPrayerInitialSubTab] = useState<'guided' | 'examen' | 'wall'>('guided');
 
   // Library filters
   const [librarySearch, setLibrarySearch] = useState('');
   const [libraryCategory, setLibraryCategory] = useState<ContentCategory | 'all'>('all');
-  const [libraryMediaFilter, setLibraryMediaFilter] = useState<'all' | 'audio' | 'video' | 'document'>('all');
+  const [libraryMediaFilter, setLibraryMediaFilter] = useState<'all' | 'audio' | 'video'>('all');
   const [savedSubTab, setSavedSubTab] = useState<'offline' | 'bookmarks'>('offline');
 
   // Active player state
@@ -1047,6 +1043,7 @@ function RighteousLivingApp() {
       ambientPreset: safeAmbient,
       published: Boolean(item.published),
       featured: Boolean(item.featured),
+      showOnToday: Boolean(item.showOnToday) && isTodayEligibleCategory(safeCategory),
     };
 
     const docRef = doc(db, 'content', safeId);
@@ -1135,24 +1132,7 @@ function RighteousLivingApp() {
   };
 
   const handleLoadTemplateStarters = async () => {
-    if (!user || !isOwner) return;
-    const starters = buildSampleTemplateItems(user.uid);
-    try {
-      await withFreshOwnerWrite(async () => {
-        for (const starter of starters) {
-          if (contentItems.some((c) => c.id === starter.id)) continue;
-          await setDoc(doc(db, 'content', starter.id), {
-            ...starter,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-      });
-      await fetchContent(true);
-      showToast('Template starter slots added.');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, 'content');
-    }
+    // Template starter seeding disabled — app only displays real owner-uploaded content.
   };
 
   const handleSaveAppSettings = async (settings: Omit<AppSettings, 'updatedAt' | 'updatedBy'>) => {
@@ -1172,24 +1152,28 @@ function RighteousLivingApp() {
     }
   };
 
-  // Filtered library list: always falls back to built-in offline template items so the APK never opens empty
+  // Library shows only real owner-uploaded content (plus saved offline copies when offline) — zero fake templates!
   const liveVisibleItems = useMemo(
     () => (isOwner ? contentItems : contentItems.filter((c) => c.published)),
     [contentItems, isOwner],
   );
 
-  const usingOfflineFallback = liveVisibleItems.length === 0;
-
   const visibleItems = useMemo(() => {
-    if (liveVisibleItems.length > 0) return liveVisibleItems;
-    const cachedItems = offlineRecords.map((r) => r.item);
-    if (cachedItems.length === 0) return builtInOfflineItems;
-    const cachedIds = new Set(cachedItems.map((c) => c.id));
-    return [...cachedItems, ...builtInOfflineItems.filter((b) => !cachedIds.has(b.id))];
-  }, [liveVisibleItems, offlineRecords, builtInOfflineItems]);
+    const libraryOnly = liveVisibleItems.filter(
+      (i) => i.category !== 'prayer' && i.category !== 'resource',
+    );
+    if (libraryOnly.length > 0) return libraryOnly;
+    return offlineRecords
+      .map((r) => r.item)
+      .filter((i) => !i.isBuiltInOffline && i.category !== 'prayer' && i.category !== 'resource');
+  }, [liveVisibleItems, offlineRecords]);
 
-  const featuredSession = useMemo(
-    () => visibleItems.find((i) => i.featured && i.published) || visibleItems.find((i) => i.published) || null,
+  // Only owner-selected Devotion, Bible Reading/Stories, and Song items appear on Today's page
+  const todayChannelItems = useMemo(
+    () =>
+      visibleItems.filter(
+        (i) => i.published && Boolean(i.showOnToday) && isTodayEligibleCategory(i.category),
+      ),
     [visibleItems],
   );
 
@@ -1204,7 +1188,9 @@ function RighteousLivingApp() {
 
   const filteredLibrary = useMemo(() => {
     return visibleItems.filter((item) => {
-      if (libraryCategory !== 'all' && item.category !== libraryCategory) return false;
+      if (libraryCategory !== 'all' && normalizeContentCategory(item.category) !== libraryCategory) {
+        return false;
+      }
       if (libraryMediaFilter !== 'all' && item.mediaType !== libraryMediaFilter) return false;
       if (librarySearch.trim()) {
         const q = librarySearch.trim().toLowerCase();
@@ -1413,47 +1399,35 @@ function RighteousLivingApp() {
                 })}
               </section>
 
-              {/* Hero Split (2-column balanced layout) */}
-              <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-                <div className="lg:col-span-6 rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-6 sm:p-8 lg:p-10 flex flex-col justify-between">
+              {/* Hero Action Box (no pre-existing template image) */}
+              <section>
+                <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-6 sm:p-8 lg:p-10 flex flex-col justify-between">
                   <div>
                     <p className="text-xs font-semibold rl-gradient-warm inline-block">
                       {getGreeting()} · {formatDisplayDate(selectedDateIso)} · {CREATOR_PROFILE.motivation}
-                      {usingOfflineFallback ? ' · Offline template library' : ''}
                     </p>
                     <h1 className="mt-3 font-display text-3xl sm:text-4xl font-extrabold tracking-tight leading-[1.15] text-balance rl-gradient-brand">
-                      {featuredSession ? featuredSession.title : appSettings.tagline || 'Daily guided audio, scripture & stillness'}
+                      {appSettings.tagline || 'Daily walk with Jesus'}
                     </h1>
-                    <p className="mt-3 text-sm sm:text-base leading-relaxed text-slate-600 dark:text-slate-300 max-w-xl">
+                    <p className="mt-3 text-sm sm:text-base leading-relaxed text-slate-600 dark:text-slate-300 max-w-2xl">
                       <ScriptureText
-                        text={
-                          featuredSession
-                            ? featuredSession.summary || featuredSession.subtitle || appSettings.welcomeMessage
-                            : appSettings.welcomeMessage
-                        }
+                        text={appSettings.welcomeMessage}
                         onOpenBibleRef={openBibleRef}
                       />
                     </p>
                   </div>
 
                   <div className="mt-7 flex flex-wrap items-center gap-3">
-                    {featuredSession ? (
-                      <button
-                        onClick={() => openSession(featuredSession)}
-                        className="inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-6 py-3 text-sm font-medium text-[var(--accent-fg)] shadow-sm hover:bg-[var(--accent-hover)] active:scale-[0.98] transition-all"
-                      >
-                        <Play className="h-4 w-4 fill-current" />
-                        Begin Today’s Session
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => setActiveView('studio')}
-                        className="inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-6 py-3 text-sm font-medium text-[var(--accent-fg)] shadow-sm hover:bg-[var(--accent-hover)] active:scale-[0.98] transition-all"
-                      >
-                        <Upload className="h-4 w-4" />
-                        Open Owner Studio
-                      </button>
-                    )}
+                    <button
+                      onClick={() => {
+                        setPrayerInitialSubTab('guided');
+                        setActiveView('prayer');
+                      }}
+                      className="inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-6 py-3 text-sm font-medium text-[var(--accent-fg)] shadow-sm hover:bg-[var(--accent-hover)] active:scale-[0.98] transition-all"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      Begin Today’s Session
+                    </button>
 
                     <button
                       onClick={() => setActiveView('library')}
@@ -1464,55 +1438,13 @@ function RighteousLivingApp() {
                     </button>
                   </div>
                 </div>
-
-                <div className="lg:col-span-6 relative rounded-3xl overflow-hidden min-h-[260px] lg:min-h-[360px] bg-slate-200 dark:bg-slate-800">
-                  <SafeImage
-                    src={featuredSession?.coverImageUrl || GENERATED_IMAGES.hero}
-                    alt={featuredSession?.title || displayAppName}
-                    category={featuredSession?.category || 'meditation'}
-                    className="w-full h-full object-cover"
-                    priority
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
-                  <div className="absolute bottom-5 left-5 right-5 flex items-end justify-between gap-4 text-white">
-                    <div className="min-w-0">
-                      <p className="text-xs opacity-90">
-                        {featuredSession ? (
-                          <>
-                            {CATEGORY_MAP[featuredSession.category].label}
-                            {featuredSession.scriptureRef && (
-                              <>
-                                {' · '}
-                                <ScriptureText
-                                  text={featuredSession.scriptureRef}
-                                  onOpenBibleRef={openBibleRef}
-                                  linkClassName="underline decoration-white/75 underline-offset-2 font-medium text-white hover:opacity-85 cursor-pointer"
-                                />
-                              </>
-                            )}
-                          </>
-                        ) : (
-                          `${appSettings.organization || 'Template Sanctuary'}`
-                        )}
-                      </p>
-                      <p className="mt-1 font-display text-lg font-semibold truncate">
-                        {featuredSession ? featuredSession.speaker || 'Text aligned with audio' : 'Synced Text & Audio Ready'}
-                      </p>
-                    </div>
-                    {featuredSession && featuredSession.durationSec > 0 && (
-                      <span className="text-xs font-mono tabular-nums bg-black/45 backdrop-blur-sm px-3 py-1.5 rounded-full shrink-0">
-                        {formatTime(featuredSession.durationSec)}
-                      </span>
-                    )}
-                  </div>
-                </div>
               </section>
 
               {/* Continue Listening Resume Banner */}
               {resumeSession && (
                 <section className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-4 sm:p-5 flex items-center gap-4">
                   <SafeImage
-                    src={resumeSession.item.coverImageUrl || CATEGORY_MAP[resumeSession.item.category].defaultCover}
+                    src={resumeSession.item.coverImageUrl || CATEGORY_MAP[normalizeContentCategory(resumeSession.item.category)].defaultCover}
                     alt={resumeSession.item.title}
                     category={resumeSession.item.category}
                     className="h-14 w-20 rounded-2xl object-cover shrink-0"
@@ -1536,53 +1468,39 @@ function RighteousLivingApp() {
                 </section>
               )}
 
-              {/* Prayer-Hour Quick Launch Row */}
-              <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {/* Prayer-Hour Quick Launch Row (Daily Prayer & Daily Examen only) */}
+              <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {[
                   {
-                    label: 'Morning Stillness',
-                    sub: 'Guided meditation',
-                    Icon: Sunrise,
-                    iconBg: 'bg-gradient-to-br from-amber-500 to-orange-500 text-white',
-                    titleClass: 'text-amber-700 dark:text-amber-300',
-                    onClick: () => {
-                      const target = visibleItems.find((i) => i.category === 'meditation') || visibleItems[0];
-                      if (target) openSession(target);
-                      else setActiveView('library');
-                    },
-                  },
-                  {
                     label: 'Daily Prayer',
-                    sub: 'Upload template',
+                    sub: 'Open guided prayer',
                     Icon: Sun,
                     iconBg: 'bg-gradient-to-br from-rose-500 to-pink-500 text-white',
                     titleClass: 'text-rose-700 dark:text-rose-300',
-                    onClick: () => setActiveView('prayer'),
+                    onClick: () => {
+                      setPrayerInitialSubTab('guided');
+                      setActiveView('prayer');
+                    },
                   },
                   {
                     label: 'Daily Examen',
-                    sub: 'Upload template',
+                    sub: 'Open daily examen',
                     Icon: Sunset,
                     iconBg: 'bg-gradient-to-br from-violet-500 to-indigo-600 text-white',
                     titleClass: 'text-violet-700 dark:text-violet-300',
-                    onClick: () => setActiveView('prayer'),
-                  },
-                  {
-                    label: 'Quotes & Notes',
-                    sub: `${savedQuotes.length} quotes · ${journalEntries.length} notes`,
-                    Icon: Quote,
-                    iconBg: 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white',
-                    titleClass: 'text-emerald-700 dark:text-emerald-300',
-                    onClick: () => setActiveView('prayer'),
+                    onClick: () => {
+                      setPrayerInitialSubTab('examen');
+                      setActiveView('prayer');
+                    },
                   },
                 ].map(({ label, sub, Icon, iconBg, titleClass, onClick }) => (
                   <button
                     key={label}
                     onClick={onClick}
-                    className="text-left rounded-2xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-4 hover:border-[var(--accent)]/60 transition-colors flex items-start gap-3"
+                    className="text-left rounded-2xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-4 hover:border-[var(--accent)]/60 transition-colors flex items-center gap-3.5"
                   >
-                    <span className={`flex h-9 w-9 items-center justify-center rounded-xl shadow-sm shrink-0 ${iconBg}`}>
-                      <Icon className="h-4 w-4" />
+                    <span className={`flex h-10 w-10 items-center justify-center rounded-xl shadow-sm shrink-0 ${iconBg}`}>
+                      <Icon className="h-5 w-5" />
                     </span>
                     <span className="min-w-0">
                       <span className={`block font-display text-sm font-bold truncate ${titleClass}`}>{label}</span>
@@ -1610,102 +1528,57 @@ function RighteousLivingApp() {
                 ))}
               </section>
 
-              {/* 8 Daily Template Categories */}
-              <section className="space-y-4">
-                <div className="flex items-end justify-between gap-4">
+              {/* Daily Content Channels — ONLY owner-selected uploads (Devotion, Bible Reading, Song) */}
+              {todayChannelItems.length > 0 && (
+                <section className="space-y-4">
                   <div>
                     <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight rl-gradient-rainbow inline-block">
                       Daily Content Channels
                     </h2>
-                    <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-300">
-                      Every format ready to upload, align with text, play, and download.
-                    </p>
                   </div>
-                  {isOwner && visibleItems.length === 0 && (
-                    <button
-                      onClick={() => void handleLoadTemplateStarters()}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:underline whitespace-nowrap shrink-0"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Load 8 Starter Slots
-                    </button>
-                  )}
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {CATEGORIES.map((cat) => {
-                    const count = visibleItems.filter((i) => i.category === cat.id).length;
-                    const Icon = getCategoryIcon(cat.id);
-                    return (
-                      <button
-                        key={cat.id}
-                        onClick={() => {
-                          setLibraryCategory(cat.id);
-                          setActiveView('library');
-                        }}
-                        className="group text-left rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 overflow-hidden hover:border-[var(--accent)]/60 transition-all"
-                      >
-                        <div className="relative aspect-[16/9] overflow-hidden bg-slate-100 dark:bg-slate-800">
-                          <SafeImage
-                            src={cat.defaultCover}
-                            alt={cat.label}
-                            category={cat.id}
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                          />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
-                          <div className="absolute bottom-2.5 left-3 flex items-center gap-1.5 text-white text-xs font-medium">
-                            <Icon className="h-3.5 w-3.5" />
-                            <span className="tabular-nums">{count} {count === 1 ? 'item' : 'items'}</span>
-                          </div>
-                        </div>
-                        <div className="p-4">
-                          <h3 className="font-display text-sm font-bold flex items-center gap-2">
-                            <span
-                              className="h-2.5 w-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: cat.accentHex }}
-                              aria-hidden="true"
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {todayChannelItems.map((item) => {
+                      const normCat = normalizeContentCategory(item.category);
+                      const cat = CATEGORY_MAP[normCat];
+                      const channelLabel = TODAY_CHANNEL_LABELS[normCat] || cat.label;
+                      const Icon = getCategoryIcon(normCat);
+                      return (
+                        <button
+                          key={item.id}
+                          onClick={() => openSession(item)}
+                          className="group text-left rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 overflow-hidden hover:border-[var(--accent)]/60 transition-all"
+                        >
+                          <div className="relative aspect-[16/9] overflow-hidden bg-slate-100 dark:bg-slate-800">
+                            <SafeImage
+                              src={item.coverImageUrl || cat.defaultCover}
+                              alt={item.title}
+                              category={normCat}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                             />
-                            <span
-                              className={`truncate ${
-                                ({
-                                  meditation: 'text-blue-600 dark:text-sky-400',
-                                  devotion: 'text-emerald-600 dark:text-emerald-400',
-                                  prayer: 'text-purple-600 dark:text-purple-400',
-                                  bible: 'text-indigo-600 dark:text-indigo-400',
-                                  bible_story: 'text-amber-600 dark:text-amber-400',
-                                  song: 'text-rose-600 dark:text-rose-400',
-                                  video: 'text-teal-600 dark:text-teal-400',
-                                  resource: 'text-cyan-700 dark:text-cyan-400',
-                                } as Record<string, string>)[cat.id] || 'text-[var(--accent)]'
-                              }`}
-                            >
-                              {cat.label}
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
+                            <span className="absolute bottom-2.5 right-3 flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow-sm">
+                              <Play className="h-4 w-4 fill-current ml-0.5" />
                             </span>
-                          </h3>
-                          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
-                            {cat.description}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              {/* Empty state notice when no owner uploads yet */}
-              {!loadingContent && visibleItems.length === 0 && (
-                <section className="rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-8 sm:p-10 text-center">
-                  <h2 className="font-display text-lg font-semibold">This Template Is Ready for Your Content</h2>
-                  <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 max-w-lg mx-auto">
-                    Open the Owner Studio to upload your first audio meditation, Bible reading, gospel song, Christian video, or PDF resource — or load the 8 starter template items to preview synced playback right away.
-                  </p>
-                  <button
-                    onClick={() => setActiveView('studio')}
-                    className="mt-5 inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-6 py-2.5 text-sm font-medium text-[var(--accent-fg)]"
-                  >
-                    <Upload className="h-4 w-4" />
-                    Go to Owner Studio
-                  </button>
+                            <div className="absolute bottom-2.5 left-3 flex items-center gap-1.5 text-white text-xs font-semibold">
+                              <Icon className="h-3.5 w-3.5" />
+                              <span>{channelLabel}</span>
+                            </div>
+                          </div>
+                          <div className="p-4">
+                            <h3 className="font-display text-sm font-bold truncate">
+                              {item.title}
+                            </h3>
+                            {item.summary && (
+                              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
+                                {item.summary}
+                              </p>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </section>
               )}
               {/* Personal Host & Vision Section */}
@@ -1777,7 +1650,7 @@ function RighteousLivingApp() {
                 >
                   All Channels
                 </button>
-                {CATEGORIES.map((c) => (
+                {LIBRARY_CATEGORIES.map((c) => (
                   <button
                     key={c.id}
                     onClick={() => setLibraryCategory(c.id)}
@@ -1792,9 +1665,9 @@ function RighteousLivingApp() {
                 ))}
               </div>
 
-              {/* Media Type Segmented Filter */}
+              {/* Media Type Segmented Filter (All, Audio, Video only) */}
               <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800/70 rounded-xl w-fit">
-                {(['all', 'audio', 'video', 'document'] as const).map((mt) => (
+                {(['all', 'audio', 'video'] as const).map((mt) => (
                   <button
                     key={mt}
                     onClick={() => setLibraryMediaFilter(mt)}
@@ -1804,7 +1677,7 @@ function RighteousLivingApp() {
                         : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    {mt === 'document' ? 'Resources' : mt}
+                    {mt}
                   </button>
                 ))}
               </div>
@@ -1952,6 +1825,7 @@ function RighteousLivingApp() {
             >
               <PrayerAndJournalView
                 items={contentItems}
+                initialSubTab={prayerInitialSubTab}
                 isSignedIn={Boolean(user)}
                 isOwner={isOwner}
                 currentUid={user?.uid}
@@ -1964,11 +1838,7 @@ function RighteousLivingApp() {
                 onSubmitPrayer={handleSubmitPrayer}
                 onToggleAmen={handleToggleAmen}
                 onDeletePrayer={handleDeletePrayer}
-                journalEntries={journalEntries}
                 onSaveStandaloneJournal={handleSaveStandaloneJournal}
-                onDeleteJournal={handleDeleteJournal}
-                savedQuotes={savedQuotes}
-                onDeleteQuote={handleDeleteQuote}
                 onOpenBibleRef={openBibleRef}
               />
             </motion.div>

@@ -94,7 +94,7 @@ service cloud.firestore {
         'id', 'title', 'subtitle', 'category', 'publishDate', 'speaker',
         'scriptureRef', 'summary', 'durationSec', 'mediaType', 'mediaUrl',
         'downloadUrl', 'coverImageUrl', 'fileName', 'fileSizeBytes', 'mimeType',
-        'chunkCount', 'cues', 'ambientPreset', 'published', 'featured', 'createdBy',
+        'chunkCount', 'cues', 'ambientPreset', 'published', 'featured', 'showOnToday', 'createdBy',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.id)
@@ -118,6 +118,7 @@ service cloud.firestore {
       && (!('ambientPreset' in data) || isValidAmbient(data.ambientPreset))
       && data.published is bool
       && isValidOptionalBool(data, 'featured')
+      && isValidOptionalBool(data, 'showOnToday')
       && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -340,7 +341,7 @@ service cloud.firestore {
           'title', 'subtitle', 'category', 'publishDate', 'speaker',
           'scriptureRef', 'summary', 'durationSec', 'mediaType', 'mediaUrl',
           'downloadUrl', 'coverImageUrl', 'fileName', 'fileSizeBytes', 'mimeType',
-          'chunkCount', 'cues', 'ambientPreset', 'published', 'featured', 'updatedAt'
+          'chunkCount', 'cues', 'ambientPreset', 'published', 'featured', 'showOnToday', 'updatedAt'
         ]);
 
       allow delete: if isOwner() && isValidId(contentId);

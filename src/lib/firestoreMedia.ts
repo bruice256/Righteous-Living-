@@ -7,12 +7,13 @@ import {
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
-import { db, ensureFreshAuthToken, isPermissionDeniedError } from './firebase';
+import { auth, db, ensureFreshAuthToken, isPermissionDeniedError } from './firebase';
 
-const RAW_CHUNK_BYTES = 128 * 1024; // ~171 KB base64 — responsive progress on slow mobile connections
+const FAST_CHUNK_BYTES = 64 * 1024; // ~85 KB base64 — fast & smooth progress on mobile 4G/Wi-Fi
 const MAX_CHUNKS = 200; // Matches firestore.rules mediaFiles.chunkCount <= 200
-const CHUNK_TIMEOUT_MS = 45000; // Never hang silently on stalled mobile sockets
-const CHUNK_MAX_RETRIES = 2;
+const UPLOAD_CONCURRENCY = 3; // Upload 3 chunks at once for ~3x faster transfers
+const CHUNK_TIMEOUT_MS = 18000; // Fail fast & retry instead of freezing silently at 4%
+const CHUNK_MAX_RETRIES = 4;
 export const MAX_FREE_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB per file
 
 export interface UploadMediaOptions {
@@ -241,14 +242,15 @@ async function writeDocWithRetry(
   for (let attempt = 0; attempt <= CHUNK_MAX_RETRIES; attempt++) {
     throwIfAborted(options?.signal);
     if (attempt > 0) {
-      options?.onStatus?.(`Retrying ${label} (${attempt + 1}/${CHUNK_MAX_RETRIES + 1})…`);
-      await sleep(attempt === 1 ? 1200 : 2600, options?.signal);
+      const backoffMs = Math.min(5000, 700 * Math.pow(1.9, attempt - 1));
+      options?.onStatus?.(`Reconnecting ${label} (${attempt}/${CHUNK_MAX_RETRIES})…`);
+      await sleep(backoffMs, options?.signal);
     }
     try {
       await withTimeout(
         writeFn(),
         CHUNK_TIMEOUT_MS,
-        `Upload timed out while sending ${label}. Please check your internet speed and try again, or paste a direct HTTPS link for large files.`,
+        `Connection paused while sending ${label}. Please check your internet signal and try again.`,
         options?.signal,
       );
       return;
@@ -257,10 +259,15 @@ async function writeDocWithRetry(
       if ((err as { name?: string })?.name === 'AbortError' || options?.signal?.aborted) {
         throw createAbortError();
       }
-      if (isPermissionDeniedError(err) && attempt < CHUNK_MAX_RETRIES) {
-        options?.onStatus?.('Refreshing sign-in session…');
-        await ensureFreshAuthToken(true);
-        continue;
+      if (isPermissionDeniedError(err)) {
+        if (attempt < 2) {
+          options?.onStatus?.('Refreshing sign-in session…');
+          await ensureFreshAuthToken(true);
+          continue;
+        }
+        throw new Error(
+          'Upload permission denied. Please verify your owner email address, sign out once, and sign back in.',
+        );
       }
       if (attempt >= CHUNK_MAX_RETRIES) {
         throw err;
@@ -268,6 +275,11 @@ async function writeDocWithRetry(
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Upload failed. Please try again.');
+}
+
+function formatUploadMb(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /**
@@ -324,6 +336,9 @@ export async function uploadMediaToFirestore(
   sizeBytes: number;
   chunkCount: number;
 }> {
+  if (!auth.currentUser) {
+    throw new Error('Please sign in with your owner account before uploading.');
+  }
   if (file.size > MAX_FREE_UPLOAD_BYTES) {
     throw new Error('File is larger than 20 MB. Please compress it or paste a direct HTTPS link below.');
   }
@@ -335,64 +350,107 @@ export async function uploadMediaToFirestore(
   }
 
   throwIfAborted(options?.signal);
-  options?.onStatus?.('Preparing file…');
+  options?.onStatus?.('Preparing upload…');
   onProgress?.(2);
 
   await ensureFreshAuthToken(false);
   throwIfAborted(options?.signal);
 
-  let arrayBuffer: ArrayBuffer;
-  try {
-    arrayBuffer = await withTimeout(
-      file.arrayBuffer(),
-      20000,
-      'Could not read the selected file from your device. Please try picking it again.',
-      options?.signal,
-    );
-  } catch (err) {
-    if ((err as { name?: string })?.name === 'AbortError') throw err;
-    throw new Error(
-      err instanceof Error ? err.message : 'Could not read the selected file from your device.',
-    );
-  }
-
-  const bytes = new Uint8Array(arrayBuffer);
-  // Keep chunks responsive (~128 KB raw) while guaranteeing we never exceed MAX_CHUNKS
-  const chunkBytes = Math.max(RAW_CHUNK_BYTES, Math.ceil(bytes.length / MAX_CHUNKS));
-  const chunkCount = Math.max(1, Math.ceil(bytes.length / chunkBytes));
+  const totalBytes = file.size;
+  // Use small 64 KB chunks for smooth fast feedback while never exceeding MAX_CHUNKS (200)
+  const chunkBytes = Math.max(FAST_CHUNK_BYTES, Math.ceil(totalBytes / MAX_CHUNKS));
+  const chunkCount = Math.max(1, Math.ceil(totalBytes / chunkBytes));
   const mediaId = `mf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const mimeType = inferMimeType(file.name, file.type);
   const safeName = (file.name || 'media').slice(0, 180);
   const writtenChunks: number[] = [];
 
-  onProgress?.(4);
+  let completedChunks = 0;
+  let completedBytes = 0;
+  let nextIndex = 0;
+  let fatalError: unknown = null;
+
+  const localController = new AbortController();
+  const forwardAbort = () => localController.abort();
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      throw createAbortError();
+    }
+    options.signal.addEventListener('abort', forwardAbort, { once: true });
+  }
+  const workerOptions: UploadMediaOptions = {
+    signal: localController.signal,
+    onStatus: options?.onStatus,
+  };
+
+  const totalLabel = formatUploadMb(totalBytes);
+  onProgress?.(5);
+  options?.onStatus?.(`Uploading 0 KB / ${totalLabel}…`);
+
+  const runWorker = async () => {
+    while (true) {
+      if (fatalError || localController.signal.aborted) return;
+      const i = nextIndex++;
+      if (i >= chunkCount) return;
+
+      const start = i * chunkBytes;
+      const end = Math.min(totalBytes, start + chunkBytes);
+      const partBytesLen = end - start;
+
+      let sliceBuf: ArrayBuffer;
+      try {
+        sliceBuf = await withTimeout(
+          file.slice(start, end).arrayBuffer(),
+          12000,
+          'Could not read the selected file from your device. Please pick it again.',
+          localController.signal,
+        );
+      } catch (readErr) {
+        fatalError = readErr;
+        localController.abort();
+        return;
+      }
+
+      const b64 = uint8ToBase64(new Uint8Array(sliceBuf));
+
+      try {
+        await writeDocWithRetry(
+          () =>
+            setDoc(doc(db, 'mediaFiles', mediaId, 'chunks', String(i)), {
+              index: i,
+              data: b64,
+            }),
+          `part ${i + 1}/${chunkCount}`,
+          workerOptions,
+        );
+      } catch (writeErr) {
+        fatalError = writeErr;
+        localController.abort();
+        return;
+      }
+
+      writtenChunks.push(i);
+      completedChunks += 1;
+      completedBytes = Math.min(totalBytes, completedBytes + partBytesLen);
+      const pct = Math.max(6, Math.min(95, Math.round((completedChunks / chunkCount) * 90) + 5));
+      onProgress?.(pct);
+      options?.onStatus?.(
+        `Uploading ${formatUploadMb(completedBytes)} / ${totalLabel} (${completedChunks}/${chunkCount})…`,
+      );
+    }
+  };
 
   try {
-    for (let i = 0; i < chunkCount; i++) {
-      throwIfAborted(options?.signal);
-      options?.onStatus?.(`Uploading part ${i + 1} of ${chunkCount}…`);
-      const start = i * chunkBytes;
-      const end = Math.min(bytes.length, start + chunkBytes);
-      const slice = bytes.subarray(start, end);
-      const b64 = uint8ToBase64(slice);
+    const workerCount = Math.min(UPLOAD_CONCURRENCY, chunkCount);
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
-      await writeDocWithRetry(
-        () =>
-          setDoc(doc(db, 'mediaFiles', mediaId, 'chunks', String(i)), {
-            index: i,
-            data: b64,
-          }),
-        `part ${i + 1} of ${chunkCount}`,
-        options,
-      );
-      writtenChunks.push(i);
-      const pct = Math.max(5, Math.min(96, Math.round(((i + 1) / chunkCount) * 95)));
-      onProgress?.(pct);
+    if (fatalError) {
+      throw fatalError;
     }
-
     throwIfAborted(options?.signal);
+
     options?.onStatus?.('Finishing upload…');
-    onProgress?.(98);
+    onProgress?.(97);
 
     await writeDocWithRetry(
       () =>
@@ -400,7 +458,7 @@ export async function uploadMediaToFirestore(
           mediaId,
           fileName: safeName,
           mimeType,
-          sizeBytes: bytes.length,
+          sizeBytes: totalBytes,
           chunkCount,
           createdAt: serverTimestamp(),
         }),
@@ -417,10 +475,14 @@ export async function uploadMediaToFirestore(
       );
     }
     throw err;
+  } finally {
+    if (options?.signal) {
+      options.signal.removeEventListener('abort', forwardAbort);
+    }
   }
 
-  // Also cache locally immediately so the owner can preview instantly with 0 reads
-  await putCachedBlob(mediaId, new Blob([bytes], { type: mimeType }));
+  // Cache the original File blob locally immediately so preview/replay is instantaneous with 0 reads
+  await putCachedBlob(mediaId, file.slice(0, file.size, mimeType));
   onProgress?.(100);
   options?.onStatus?.('Upload complete!');
 
@@ -431,7 +493,7 @@ export async function uploadMediaToFirestore(
     downloadUrl: url,
     fileName: safeName,
     mimeType,
-    sizeBytes: bytes.length,
+    sizeBytes: totalBytes,
     chunkCount,
   };
 }

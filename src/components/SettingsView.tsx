@@ -161,7 +161,7 @@ export function SettingsView({
           <h2 className="font-display text-base font-semibold">Standalone Offline Android APK</h2>
         </div>
         <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-          Download the updated <strong>offline-first APK Project Kit (.zip)</strong> — it bundles the entire <strong>{appSettings.appName}</strong> interface, images, icons, ambient soundscapes, Daily Examen, and all 8 built-in synced template sessions <strong>directly inside the Android app</strong>. It opens instantaneously with zero internet and <strong>never shows “Webpage not available”</strong>. Online uploads sync automatically whenever connected.
+          Download the updated <strong>offline-first APK Project Kit (.zip)</strong> — it bundles the entire <strong>{appSettings.appName}</strong> interface, icons, Bible, ambient soundscapes, Daily Prayer, and Daily Examen <strong>directly inside the Android app</strong>. It opens instantaneously with zero internet and syncs your uploaded content automatically whenever connected.
         </p>
 
         <div className="flex flex-wrap items-center gap-3">

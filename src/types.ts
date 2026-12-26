@@ -47,6 +47,7 @@ export interface ContentItem {
   ambientPreset?: AmbientPreset;
   published: boolean;
   featured?: boolean;
+  showOnToday?: boolean;
   createdBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -202,10 +203,10 @@ export const CATEGORIES: CategoryMeta[] = [
   {
     id: 'bible_story',
     label: 'Bible Stories',
-    shortLabel: 'Stories',
-    description: 'Narrated biblical stories for families, youth, and learners.',
+    shortLabel: 'Bible Stories',
+    description: 'Daily Bible readings and narrated biblical stories with synchronized text.',
     defaultMediaType: 'audio',
-    defaultCover: GENERATED_IMAGES.hero,
+    defaultCover: GENERATED_IMAGES.scripture,
     accentHex: '#b06000',
     softBgLight: '#fef7e0',
   },
@@ -248,6 +249,34 @@ export const CATEGORY_MAP: Record<ContentCategory, CategoryMeta> = CATEGORIES.re
   },
   {} as Record<ContentCategory, CategoryMeta>,
 );
+
+/** The 5 active content channels shown in Library and Owner Studio. */
+export const LIBRARY_CATEGORIES: CategoryMeta[] = [
+  { ...CATEGORY_MAP.meditation, shortLabel: 'Meditation' },
+  { ...CATEGORY_MAP.devotion, shortLabel: 'Devotion' },
+  { ...CATEGORY_MAP.bible_story, label: 'Bible Stories', shortLabel: 'Bible Stories' },
+  { ...CATEGORY_MAP.song, label: 'Gospel Songs', shortLabel: 'Songs' },
+  { ...CATEGORY_MAP.video, label: 'Christian Videos', shortLabel: 'Videos' },
+];
+
+/** The 3 channels permitted to appear on the Today page (Daily Content Channels). */
+export const TODAY_CHANNEL_CATEGORIES: ContentCategory[] = ['devotion', 'bible_story', 'song'];
+
+export const TODAY_CHANNEL_LABELS: Partial<Record<ContentCategory, string>> = {
+  devotion: 'Daily Devotion',
+  bible_story: 'Daily Bible Reading',
+  song: 'Daily Song',
+};
+
+/** Maps legacy 'bible' items into the combined 'bible_story' channel so nothing uploaded earlier is lost. */
+export function normalizeContentCategory(cat: ContentCategory): ContentCategory {
+  return cat === 'bible' ? 'bible_story' : cat;
+}
+
+export function isTodayEligibleCategory(cat: ContentCategory): boolean {
+  const normalized = normalizeContentCategory(cat);
+  return TODAY_CHANNEL_CATEGORIES.includes(normalized);
+}
 
 export const COLOR_THEMES: { id: ColorTheme; label: string; swatch: string; soft: string }[] = [
   { id: 'blue', label: 'Sanctuary Blue', swatch: '#1a73e8', soft: '#e8f0fe' },

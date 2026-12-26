@@ -34,14 +34,17 @@ import type {
 } from '../types';
 import {
   AMBIENT_PRESETS,
-  CATEGORIES,
   CATEGORY_MAP,
   COLOR_THEMES,
   CREATOR_PROFILE,
   GENERATED_IMAGES,
+  LIBRARY_CATEGORIES,
+  TODAY_CHANNEL_LABELS,
   formatBytes,
   formatTime,
   getTodayIsoDate,
+  isTodayEligibleCategory,
+  normalizeContentCategory,
 } from '../types';
 import {
   autoDistributeCues,
@@ -134,6 +137,7 @@ function createEmptyDraft(ownerUid: string): Omit<ContentItem, 'createdAt' | 'up
     ambientPreset: 'none',
     published: true,
     featured: false,
+    showOnToday: false,
     createdBy: ownerUid,
   };
 }
@@ -181,7 +185,6 @@ export function OwnerStudioView({
   const [uploadError, setUploadError] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState('');
-  const [seeding, setSeeding] = useState(false);
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verifyMsg, setVerifyMsg] = useState('');
 
@@ -374,7 +377,7 @@ export function OwnerStudioView({
       id: item.id,
       title: item.title,
       subtitle: item.subtitle || '',
-      category: item.category,
+      category: normalizeContentCategory(item.category),
       publishDate: item.publishDate,
       speaker: item.speaker || '',
       scriptureRef: item.scriptureRef || '',
@@ -383,7 +386,7 @@ export function OwnerStudioView({
       mediaType: item.mediaType,
       mediaUrl: item.mediaUrl || '',
       downloadUrl: item.downloadUrl || '',
-      coverImageUrl: item.coverImageUrl || CATEGORY_MAP[item.category].defaultCover,
+      coverImageUrl: item.coverImageUrl || CATEGORY_MAP[normalizeContentCategory(item.category)].defaultCover,
       fileName: item.fileName || '',
       fileSizeBytes: item.fileSizeBytes || 0,
       mimeType: item.mimeType || '',
@@ -392,6 +395,7 @@ export function OwnerStudioView({
       ambientPreset: item.ambientPreset || 'none',
       published: item.published,
       featured: Boolean(item.featured),
+      showOnToday: Boolean(item.showOnToday) && isTodayEligibleCategory(item.category),
       createdBy: item.createdBy,
     });
     setRawTextPaste('');
@@ -593,6 +597,7 @@ export function OwnerStudioView({
           mimeType: (draft.mimeType || '').slice(0, 120),
           chunkCount: Number.isFinite(Number(draft.chunkCount)) ? Math.max(0, Math.min(200, Math.floor(Number(draft.chunkCount)))) : 0,
           durationSec: Math.max(0, Math.min(86400, safeDuration)),
+          showOnToday: Boolean(draft.showOnToday) && isTodayEligibleCategory(draft.category),
           cues: cleanCues,
         },
         editingNew,
@@ -632,21 +637,11 @@ export function OwnerStudioView({
     }
   };
 
-  const handleSeedClick = async () => {
-    setSeeding(true);
-    setUploadError('');
-    try {
-      await ensureFreshAuthToken(false);
-      await onLoadTemplateStarters();
-      setSaveNotice('8 starter template sessions loaded. Edit any item to upload your own media.');
-    } catch (err) {
-      setUploadError(extractFriendlyErrorMessage(err, 'Could not load starter templates.'));
-    } finally {
-      setSeeding(false);
-    }
-  };
-
-  const filteredItems = filterCat === 'all' ? items : items.filter((i) => i.category === filterCat);
+  const studioItems = items.filter((i) => i.category !== 'prayer' && i.category !== 'resource');
+  const filteredItems =
+    filterCat === 'all'
+      ? studioItems
+      : studioItems.filter((i) => normalizeContentCategory(i.category) === filterCat);
 
   return (
     <div className="space-y-6 pb-20 w-full max-w-full min-w-0 overflow-x-clip">
@@ -682,7 +677,7 @@ export function OwnerStudioView({
               : 'text-slate-600 dark:text-slate-400 hover:text-[#1f1f1f] dark:hover:text-white'
           }`}
         >
-          Manage Content ({items.length})
+          Manage Content ({studioItems.length})
         </button>
         <button
           onClick={() => setStudioTab('editor')}
@@ -734,27 +729,7 @@ export function OwnerStudioView({
       {/* TAB 1: Manage Content */}
       {studioTab === 'library' && (
         <div className="space-y-5">
-          {/* Quick Template Slot Actions */}
-          {items.length === 0 && (
-            <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-              <div>
-                <h2 className="font-display text-lg font-semibold">Start with 8 Template Slots</h2>
-                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-xl">
-                  Populate one ready-made synced template item for each category (Meditation, Devotion, Prayer, Bible, Bible Story, Gospel Song, Video, and Resource) so you can preview the player immediately and replace them with your own recordings.
-                </p>
-              </div>
-              <button
-                onClick={() => void handleSeedClick()}
-                disabled={seeding}
-                className="inline-flex items-center gap-2 rounded-full bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] px-5 py-2.5 text-sm font-medium hover:opacity-90 transition-opacity shrink-0 disabled:opacity-50"
-              >
-                <Sparkles className="h-4 w-4" />
-                {seeding ? 'Loading...' : 'Load Template Starters'}
-              </button>
-            </div>
-          )}
-
-          {/* Category Filter Rail */}
+          {/* Category Filter Rail (5 active channels only) */}
           <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0 pb-1">
             <button
               onClick={() => setFilterCat('all')}
@@ -764,10 +739,10 @@ export function OwnerStudioView({
                   : 'bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
               }`}
             >
-              All ({items.length})
+              All ({studioItems.length})
             </button>
-            {CATEGORIES.map((c) => {
-              const count = items.filter((i) => i.category === c.id).length;
+            {LIBRARY_CATEGORIES.map((c) => {
+              const count = studioItems.filter((i) => normalizeContentCategory(i.category) === c.id).length;
               return (
                 <button
                   key={c.id}
@@ -788,7 +763,8 @@ export function OwnerStudioView({
           {filteredItems.length > 0 ? (
             <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
               {filteredItems.map((item) => {
-                const cat = CATEGORY_MAP[item.category];
+                const cat = CATEGORY_MAP[normalizeContentCategory(item.category)];
+                const onToday = Boolean(item.showOnToday) && isTodayEligibleCategory(item.category);
                 return (
                   <div key={item.id} className="flex flex-col sm:flex-row sm:items-center gap-4 p-4 hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors">
                     <SafeImage
@@ -798,19 +774,19 @@ export function OwnerStudioView({
                       className="h-16 w-24 rounded-xl object-cover shrink-0"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                         <span className="font-medium text-[var(--accent)]">{cat.shortLabel}</span>
                         <span>·</span>
                         <span>{item.publishDate}</span>
                         <span>·</span>
-                        <span>{item.mediaUrl ? 'File uploaded' : 'Template preview'}</span>
+                        <span>{item.mediaUrl ? 'File uploaded' : 'Text only'}</span>
                         <span>·</span>
                         <span>{item.cues?.length || 0} cues</span>
-                        {item.featured && (
+                        {onToday && (
                           <>
                             <span>·</span>
-                            <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400">
-                              <Star className="h-3 w-3 fill-current" /> Featured
+                            <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-medium">
+                              <Star className="h-3 w-3 fill-current" /> On Today
                             </span>
                           </>
                         )}
@@ -870,18 +846,6 @@ export function OwnerStudioView({
             </div>
           )}
 
-          {items.length > 0 && items.length < 8 && (
-            <div className="flex justify-end">
-              <button
-                onClick={() => void handleSeedClick()}
-                disabled={seeding}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:underline"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                {seeding ? 'Loading...' : 'Add missing starter template slots'}
-              </button>
-            </div>
-          )}
         </div>
       )}
 
@@ -909,21 +873,22 @@ export function OwnerStudioView({
                     Category
                   </label>
                   <select
-                    value={draft.category}
+                    value={normalizeContentCategory(draft.category)}
                     onChange={(e) => {
                       const cat = e.target.value as ContentCategory;
                       setDraft((prev) => ({
                         ...prev,
                         category: cat,
+                        showOnToday: isTodayEligibleCategory(cat) ? prev.showOnToday : false,
                         mediaType: prev.mediaUrl ? prev.mediaType : CATEGORY_MAP[cat].defaultMediaType,
                         coverImageUrl: prev.coverImageUrl || CATEGORY_MAP[cat].defaultCover,
                       }));
                     }}
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
                   >
-                    {CATEGORIES.map((c) => (
+                    {LIBRARY_CATEGORIES.map((c) => (
                       <option key={c.id} value={c.id} className="bg-white dark:bg-[#1a1d24]">
-                        {c.label}
+                        {c.shortLabel}
                       </option>
                     ))}
                   </select>
@@ -1044,7 +1009,7 @@ export function OwnerStudioView({
                   </select>
                 </div>
 
-                <div className="flex items-center gap-5 pt-1">
+                <div className="space-y-3 pt-1">
                   <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
                     <input
                       type="checkbox"
@@ -1054,15 +1019,28 @@ export function OwnerStudioView({
                     />
                     Published (visible to users)
                   </label>
-                  <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(draft.featured)}
-                      onChange={(e) => setDraft((prev) => ({ ...prev, featured: e.target.checked }))}
-                      className="h-4 w-4 rounded accent-[var(--accent)]"
-                    />
-                    Featured today
-                  </label>
+                  {isTodayEligibleCategory(draft.category) ? (
+                    <label className="flex items-start gap-2.5 rounded-2xl border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 text-sm cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draft.showOnToday)}
+                        onChange={(e) => setDraft((prev) => ({ ...prev, showOnToday: e.target.checked }))}
+                        className="mt-0.5 h-4 w-4 rounded accent-emerald-600 shrink-0"
+                      />
+                      <span>
+                        <span className="font-medium text-emerald-900 dark:text-emerald-200 block">
+                          Show on Today&apos;s page ({TODAY_CHANNEL_LABELS[normalizeContentCategory(draft.category)] || 'Daily Content Channel'})
+                        </span>
+                        <span className="text-xs text-emerald-700/80 dark:text-emerald-300/80">
+                          When checked, this upload displays inside Daily Content Channels on the Today page.
+                        </span>
+                      </span>
+                    </label>
+                  ) : (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      This upload appears in the Library. Only Daily Devotion, Daily Bible Reading, and Daily Song can be shown on the Today page.
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1081,16 +1059,16 @@ export function OwnerStudioView({
                   )}
                   <span className="text-sm font-medium">
                     {uploadingMedia
-                      ? `${uploadStatus || 'Uploading to cloud…'}${uploadProgress !== null ? ` (${uploadProgress}%)` : ''}`
+                      ? `${uploadStatus || 'Uploading…'}${uploadProgress !== null ? ` (${uploadProgress}%)` : ''}`
                       : draft.mediaUrl
                         ? 'Replace uploaded file'
-                        : 'Choose audio, video, or resource file'}
+                        : 'Choose audio, video, or PDF file'}
                   </span>
                   {uploadingMedia && uploadProgress !== null && (
-                    <span className="mt-2.5 h-2 w-full max-w-[220px] rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                    <span className="mt-2.5 h-2.5 w-full max-w-[240px] rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
                       <span
-                        className="block h-full bg-[var(--accent)] transition-all duration-300 rounded-full"
-                        style={{ width: `${Math.max(4, uploadProgress)}%` }}
+                        className="block h-full bg-[var(--accent)] transition-all duration-200 rounded-full"
+                        style={{ width: `${Math.max(2, uploadProgress)}%` }}
                       />
                     </span>
                   )}

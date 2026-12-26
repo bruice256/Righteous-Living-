@@ -418,6 +418,48 @@ export function isValidSafeHref(url?: string): boolean {
   );
 }
 
+export type BroadcastTag = 'update' | 'feature' | 'prayer' | 'urgent';
+
+export interface BroadcastMessage {
+  id: string;
+  title: string;
+  message: string;
+  tag: BroadcastTag;
+  actionUrl?: string;
+  actionLabel?: string;
+  pinned: boolean;
+  authorId: string;
+  authorName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export const BROADCAST_TAGS: Record<
+  BroadcastTag,
+  { label: string; badgeClass: string; dotClass: string }
+> = {
+  update: {
+    label: 'App Update',
+    badgeClass: 'bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300',
+    dotClass: 'bg-sky-500',
+  },
+  feature: {
+    label: 'New Feature',
+    badgeClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300',
+    dotClass: 'bg-emerald-500',
+  },
+  prayer: {
+    label: 'Prayer Note',
+    badgeClass: 'bg-purple-100 text-purple-800 dark:bg-purple-950/70 dark:text-purple-300',
+    dotClass: 'bg-purple-500',
+  },
+  urgent: {
+    label: 'Important',
+    badgeClass: 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300',
+    dotClass: 'bg-rose-500',
+  },
+};
+
 export function resolveMediaUrl(url: string | undefined, backendBaseUrl?: string): string {
   if (!url) return '';
   if (url.startsWith('https://') || url.startsWith('http://')) return url;

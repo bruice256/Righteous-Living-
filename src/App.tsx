@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   onAuthStateChanged,
@@ -14,6 +14,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -49,6 +50,7 @@ import {
   Sunset,
   Clock,
   MessageCircle,
+  Bell,
 } from 'lucide-react';
 import { deleteObject, ref as storageRef } from 'firebase/storage';
 import {
@@ -88,6 +90,8 @@ import {
   type AppSettings,
   type AppView,
   type BookmarkItem,
+  type BroadcastMessage,
+  type BroadcastTag,
   type ContentCategory,
   type ContentItem,
   type JournalEntry,
@@ -121,7 +125,8 @@ import { SacredAmbientLayer } from './components/SacredAmbientLayer';
 import { ScriptureText } from './components/ScriptureText';
 import { StartupSplash } from './components/StartupSplash';
 import type { BibleRefTarget } from './lib/bibleRefParser';
-import { checkAndFireDailyReminder } from './lib/dailyReminder';
+import { checkAndFireDailyReminder, showDailyNotification } from './lib/dailyReminder';
+import { BroadcastsModal, getBroadcastTimeMs } from './components/BroadcastsModal';
 
 const PREFS_LOCAL_KEY = 'selah_user_prefs_v1';
 const LOCAL_JOURNAL_KEY = 'selah_local_journal_v1';
@@ -237,6 +242,18 @@ function RighteousLivingApp() {
   const [playerOpen, setPlayerOpen] = useState(false);
 
   const [toastMsg, setToastMsg] = useState('');
+  const [broadcasts, setBroadcasts] = useState<BroadcastMessage[]>([]);
+  const [broadcastsOpen, setBroadcastsOpen] = useState(false);
+  const [studioInitialTab, setStudioInitialTab] = useState<'library' | 'editor' | 'branding' | 'updates' | undefined>(undefined);
+  const [lastReadBroadcastMs, setLastReadBroadcastMs] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('rl_last_read_broadcast_at_v1') || '0');
+      return Number.isFinite(saved) ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const broadcastsInitializedRef = useRef(false);
 
   const isOwner = Boolean(user && isOwnerEmail(user.email, emailVerifiedFlag || user.emailVerified));
   const displayAppName = appSettings.appName && appSettings.appName !== 'Selah' ? appSettings.appName : 'Righteous Living';
@@ -276,6 +293,129 @@ function RighteousLivingApp() {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [prefs.reminderEnabled, prefs.reminderTime]);
+
+  // Real-time Developer Broadcasts / Updates feed (readable by all users, bounded to 25)
+  useEffect(() => {
+    const q = query(collection(db, 'broadcasts'), orderBy('createdAt', 'desc'), limit(25));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list: BroadcastMessage[] = snap.docs
+          .map((d) => ({ ...(d.data() as BroadcastMessage), id: d.id }))
+          .sort((a, b) => {
+            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+            return getBroadcastTimeMs(b) - getBroadcastTimeMs(a);
+          });
+        setBroadcasts(list);
+
+        if (broadcastsInitializedRef.current) {
+          snap.docChanges().forEach((change) => {
+            if (change.type === 'added') {
+              const incoming = { ...(change.doc.data() as BroadcastMessage), id: change.doc.id };
+              showToast(`New update: ${incoming.title}`);
+              void showDailyNotification(
+                `Righteous Living · ${incoming.title}`,
+                incoming.message.slice(0, 140),
+              );
+            }
+          });
+        } else {
+          broadcastsInitializedRef.current = true;
+        }
+      },
+      () => {
+        // Silently keep cached announcements if offline or rules not yet deployed
+      },
+    );
+    return unsub;
+  }, [showToast]);
+
+  const unreadBroadcastCount = useMemo(
+    () => broadcasts.filter((b) => getBroadcastTimeMs(b) > lastReadBroadcastMs).length,
+    [broadcasts, lastReadBroadcastMs],
+  );
+
+  const openBroadcastsDrawer = useCallback(() => {
+    setBroadcastsOpen(true);
+    const newestMs = broadcasts.reduce((max, b) => Math.max(max, getBroadcastTimeMs(b)), Date.now());
+    setLastReadBroadcastMs(newestMs);
+    try {
+      localStorage.setItem('rl_last_read_broadcast_at_v1', String(newestMs));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [broadcasts]);
+
+  const handleSaveBroadcast = useCallback(
+    async (
+      draft: {
+        id: string;
+        title: string;
+        message: string;
+        tag: BroadcastTag;
+        actionUrl: string;
+        actionLabel: string;
+        pinned: boolean;
+        authorName: string;
+      },
+      isNew: boolean,
+    ) => {
+      if (!auth.currentUser) throw new Error('Please sign in as the owner first.');
+      await ensureFreshAuthToken();
+      const ref = doc(db, 'broadcasts', draft.id);
+      if (isNew) {
+        const payload: Record<string, unknown> = {
+          id: draft.id,
+          title: draft.title,
+          message: draft.message,
+          tag: draft.tag,
+          pinned: draft.pinned,
+          authorId: auth.currentUser.uid,
+          authorName: draft.authorName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (draft.actionUrl) payload.actionUrl = draft.actionUrl;
+        if (draft.actionLabel) payload.actionLabel = draft.actionLabel;
+        await setDoc(ref, payload);
+      } else {
+        const patch: Record<string, unknown> = {
+          title: draft.title,
+          message: draft.message,
+          tag: draft.tag,
+          pinned: draft.pinned,
+          actionUrl: draft.actionUrl || '',
+          actionLabel: draft.actionLabel || '',
+          updatedAt: serverTimestamp(),
+        };
+        await updateDoc(ref, patch);
+      }
+      showToast(isNew ? 'Update sent to all users!' : 'Broadcast updated.');
+    },
+    [showToast],
+  );
+
+  const handleDeleteBroadcast = useCallback(
+    async (item: BroadcastMessage) => {
+      if (!auth.currentUser) throw new Error('Please sign in as the owner first.');
+      await ensureFreshAuthToken();
+      await deleteDoc(doc(db, 'broadcasts', item.id));
+      showToast('Broadcast deleted.');
+    },
+    [showToast],
+  );
+
+  const handleTogglePinBroadcast = useCallback(
+    async (item: BroadcastMessage) => {
+      if (!auth.currentUser) throw new Error('Please sign in as the owner first.');
+      await ensureFreshAuthToken();
+      await updateDoc(doc(db, 'broadcasts', item.id), {
+        pinned: !item.pinned,
+        updatedAt: serverTimestamp(),
+      });
+    },
+    [],
+  );
 
   // Apply theme, dark mode, and reduced motion preferences to <html>
   useEffect(() => {
@@ -1077,6 +1217,19 @@ function RighteousLivingApp() {
           {/* Zone 3: Primary actions */}
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton appName={displayAppName} compact />
+            <button
+              onClick={openBroadcastsDrawer}
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-all shrink-0"
+              aria-label={`Developer updates${unreadBroadcastCount > 0 ? ` (${unreadBroadcastCount} new)` : ''}`}
+              title="Developer Updates & Announcements"
+            >
+              <Bell className="h-4 w-4" />
+              {unreadBroadcastCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-gradient-to-r from-rose-500 to-orange-500 px-1 text-[9px] font-bold text-white shadow ring-2 ring-white dark:ring-[#14171d] tabular-nums">
+                  {unreadBroadcastCount > 9 ? '9+' : unreadBroadcastCount}
+                </span>
+              )}
+            </button>
             <button
               onClick={() => setActiveView('chat')}
               className={`inline-flex items-center gap-1.5 rounded-full px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 ${
@@ -1996,6 +2149,11 @@ function RighteousLivingApp() {
                 onTogglePublish={handleTogglePublish}
                 onLoadTemplateStarters={handleLoadTemplateStarters}
                 onSaveAppSettings={handleSaveAppSettings}
+                broadcasts={broadcasts}
+                initialTab={studioInitialTab}
+                onSaveBroadcast={handleSaveBroadcast}
+                onDeleteBroadcast={handleDeleteBroadcast}
+                onTogglePinBroadcast={handleTogglePinBroadcast}
               />
             </motion.div>
           )}
@@ -2120,6 +2278,19 @@ function RighteousLivingApp() {
           </div>
         </div>
       </footer>
+      {/* Real-time Developer Updates & Announcements Inbox */}
+      <BroadcastsModal
+        open={broadcastsOpen}
+        onClose={() => setBroadcastsOpen(false)}
+        broadcasts={broadcasts}
+        lastReadMs={lastReadBroadcastMs}
+        isOwner={isOwner}
+        onOpenComposer={() => {
+          setStudioInitialTab('updates');
+          setActiveView('studio');
+        }}
+        onOpenBibleRef={openBibleRef}
+      />
     </div>
   );
 }

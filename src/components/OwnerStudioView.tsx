@@ -24,6 +24,8 @@ import {
 import type {
   AmbientPreset,
   AppSettings,
+  BroadcastMessage,
+  BroadcastTag,
   ColorTheme,
   ContentCategory,
   ContentItem,
@@ -62,6 +64,7 @@ import {
 } from '../lib/firestoreMedia';
 import { AuthPanel } from './AuthPanel';
 import { SafeImage } from './SafeImage';
+import { OwnerBroadcastsTab } from './OwnerBroadcastsTab';
 
 interface OwnerStudioViewProps {
   authReady?: boolean;
@@ -81,6 +84,23 @@ interface OwnerStudioViewProps {
   onTogglePublish: (item: ContentItem) => Promise<void>;
   onLoadTemplateStarters: () => Promise<void>;
   onSaveAppSettings: (settings: Omit<AppSettings, 'updatedAt' | 'updatedBy'>) => Promise<void>;
+  broadcasts?: BroadcastMessage[];
+  initialTab?: 'library' | 'editor' | 'branding' | 'updates';
+  onSaveBroadcast?: (
+    draft: {
+      id: string;
+      title: string;
+      message: string;
+      tag: BroadcastTag;
+      actionUrl: string;
+      actionLabel: string;
+      pinned: boolean;
+      authorName: string;
+    },
+    isNew: boolean,
+  ) => Promise<void>;
+  onDeleteBroadcast?: (item: BroadcastMessage) => Promise<void>;
+  onTogglePinBroadcast?: (item: BroadcastMessage) => Promise<void>;
 }
 
 const PRESET_COVERS = [
@@ -136,8 +156,17 @@ export function OwnerStudioView({
   onTogglePublish,
   onLoadTemplateStarters,
   onSaveAppSettings,
+  broadcasts = [],
+  initialTab,
+  onSaveBroadcast,
+  onDeleteBroadcast,
+  onTogglePinBroadcast,
 }: OwnerStudioViewProps) {
-  const [studioTab, setStudioTab] = useState<'library' | 'editor' | 'branding'>('library');
+  const [studioTab, setStudioTab] = useState<'library' | 'editor' | 'branding' | 'updates'>(initialTab || 'library');
+
+  useEffect(() => {
+    if (initialTab) setStudioTab(initialTab);
+  }, [initialTab]);
   const [filterCat, setFilterCat] = useState<ContentCategory | 'all'>('all');
   const [editingNew, setEditingNew] = useState(true);
   const [draft, setDraft] = useState<Omit<ContentItem, 'createdAt' | 'updatedAt'>>(() =>
@@ -664,6 +693,18 @@ export function OwnerStudioView({
         >
           Template Branding
         </button>
+        {onSaveBroadcast && (
+          <button
+            onClick={() => setStudioTab('updates')}
+            className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+              studioTab === 'updates'
+                ? 'bg-white dark:bg-[#1c212b] text-[#1f1f1f] dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-[#1f1f1f] dark:hover:text-white'
+            }`}
+          >
+            Updates ({broadcasts.length})
+          </button>
+        )}
       </div>
 
       {saveNotice && (
@@ -1527,6 +1568,16 @@ export function OwnerStudioView({
             </button>
           </div>
         </div>
+      )}
+
+      {/* TAB 4: Developer Broadcasts / Updates to All Users */}
+      {studioTab === 'updates' && onSaveBroadcast && onDeleteBroadcast && onTogglePinBroadcast && (
+        <OwnerBroadcastsTab
+          broadcasts={broadcasts}
+          onSaveBroadcast={onSaveBroadcast}
+          onDeleteBroadcast={onDeleteBroadcast}
+          onTogglePinBroadcast={onTogglePinBroadcast}
+        />
       )}
     </div>
   );

@@ -1254,7 +1254,7 @@ function RighteousLivingApp() {
   const handleSplashFinish = useCallback(() => setShowSplash(false), []);
 
   return (
-    <div className="min-h-screen flex flex-col bg-transparent text-[#1f1f1f] dark:text-[#e6eaf2] relative">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-transparent text-[#1f1f1f] dark:text-[#e6eaf2] relative">
       {/* Radiant startup splash displaying logo, developer portrait & exact credit */}
       <StartupSplash
         appName={displayAppName}
@@ -1352,7 +1352,7 @@ function RighteousLivingApp() {
       </header>
 
       {/* Main Content Canvas */}
-      <main className={`flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 ${activeSession && !playerOpen ? 'pb-36 md:pb-24' : 'pb-24 md:pb-12'}`}>
+      <main className={`flex-1 w-full max-w-7xl min-w-0 overflow-x-clip mx-auto px-4 sm:px-6 lg:px-8 pt-6 ${activeSession && !playerOpen ? 'pb-36 md:pb-24' : 'pb-24 md:pb-12'}`}>
         {/* Offline status notice (only shown when genuinely offline) */}
         {!isOnline && (
           <div className="mb-5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
@@ -1691,103 +1691,6 @@ function RighteousLivingApp() {
                   })}
                 </div>
               </section>
-
-              {/* Recent Daily Queue */}
-              {visibleItems.length > 0 && (
-                <section className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h2 className="font-display text-xl sm:text-2xl font-semibold tracking-tight">
-                      Latest Daily Sessions
-                    </h2>
-                    <button
-                      onClick={() => {
-                        setLibraryCategory('all');
-                        setActiveView('library');
-                      }}
-                      className="text-xs font-medium text-[var(--accent)] hover:underline"
-                    >
-                      View all
-                    </button>
-                  </div>
-
-                  <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 divide-y divide-slate-100 dark:divide-slate-800">
-                    {visibleItems.slice(0, 8).map((item) => {
-                      const cat = CATEGORY_MAP[item.category];
-                      const done = Boolean(progressMap[item.id]?.completed);
-                      const saved = offlineIds.has(item.id);
-                      return (
-                        <div
-                          key={item.id}
-                          className="flex items-center gap-3 sm:gap-4 p-3.5 sm:p-4 hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors"
-                        >
-                          <button
-                            onClick={() => openSession(item)}
-                            className="relative h-14 w-20 rounded-xl overflow-hidden shrink-0 bg-slate-200 dark:bg-slate-800 group"
-                            aria-label={`Play ${item.title}`}
-                          >
-                            <SafeImage
-                              src={item.coverImageUrl || cat.defaultCover}
-                              alt={item.title}
-                              category={item.category}
-                              className="w-full h-full object-cover"
-                            />
-                            <span className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-90 group-hover:opacity-100 transition-opacity">
-                              <Play className="h-5 w-5 text-white fill-white" />
-                            </span>
-                          </button>
-
-                          <button
-                            onClick={() => openSession(item)}
-                            className="min-w-0 flex-1 text-left"
-                          >
-                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              <span className="text-[var(--accent)] font-medium">{cat.shortLabel}</span>
-                              {item.scriptureRef && (
-                                <>
-                                  {' · '}
-                                  <ScriptureText text={item.scriptureRef} onOpenBibleRef={openBibleRef} />
-                                </>
-                              )}
-                              {item.durationSec > 0 ? ` · ${formatTime(item.durationSec)}` : ''}
-                              {item.cues && item.cues.length > 0 ? ` · Synced text` : ''}
-                            </p>
-                            <h3 className="mt-0.5 text-sm sm:text-base font-medium truncate">
-                              {item.title}
-                            </h3>
-                          </button>
-
-                          <div className="flex items-center gap-1 shrink-0">
-                            {done && <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 mr-1" />}
-                            <button
-                              onClick={() => void handleToggleOffline(item)}
-                              className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
-                                saved
-                                  ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
-                                  : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500'
-                              }`}
-                              title={saved ? 'Saved offline' : 'Save for offline listening'}
-                              aria-label="Toggle offline download"
-                            >
-                              <Download className="h-4 w-4" />
-                            </button>
-                            <button
-                              onClick={() => void handleToggleBookmark(item)}
-                              className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 transition-colors"
-                              aria-label="Toggle bookmark"
-                            >
-                              {bookmarks[item.id] ? (
-                                <BookmarkCheck className="h-4 w-4 text-[var(--accent)]" />
-                              ) : (
-                                <Bookmark className="h-4 w-4" />
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
 
               {/* Empty state notice when no owner uploads yet */}
               {!loadingContent && visibleItems.length === 0 && (
@@ -2283,25 +2186,47 @@ function RighteousLivingApp() {
         </AnimatePresence>
       </main>
 
-      {/* Mobile Fixed Bottom Navigation Bar (respects thumb zone & <= 15% sticky cap) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-15 bg-white/92 dark:bg-[#14171d]/92 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800/80 pb-safe">
+      {/* Mobile Fixed Bottom Navigation Bar (always shows all 6 tabs with clear active highlight) */}
+      <nav
+        aria-label="Primary navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 w-full max-w-[100vw] z-30 h-16 bg-white/95 dark:bg-[#14171d]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800/80 pb-safe overflow-hidden"
+      >
         <div
           aria-hidden="true"
           className="sacred-header-glow pointer-events-none absolute inset-x-0 top-0 h-[2px]"
         />
-        <div className="grid grid-cols-6 h-full items-center">
-          {navItems.map(({ id, label, Icon, colorClass }) => {
+        <div className="grid grid-cols-6 h-full w-full items-center">
+          {navItems.map(({ id, label, Icon, colorClass, activeBg }) => {
             const active = activeView === id;
             return (
               <button
                 key={id}
                 onClick={() => setActiveView(id)}
-                className={`flex flex-col items-center justify-center h-full transition-colors ${
-                  active ? `${colorClass} scale-105` : `${colorClass} opacity-65`
+                aria-current={active ? 'page' : undefined}
+                className={`relative min-w-0 h-full flex flex-col items-center justify-center px-0.5 transition-all ${
+                  active ? 'opacity-100' : 'opacity-60 hover:opacity-90'
                 }`}
               >
-                <Icon className="h-5 w-5" />
-                <span className={`text-[10px] mt-0.5 ${active ? 'font-bold' : 'font-medium'}`}>{label}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className={`absolute top-0 left-1/2 -translate-x-1/2 h-[3px] w-8 rounded-b-full ${activeBg}`}
+                  />
+                )}
+                <span
+                  className={`flex items-center justify-center rounded-full px-2.5 py-0.5 transition-all ${
+                    active ? `${activeBg} text-white shadow-sm scale-105` : colorClass
+                  }`}
+                >
+                  <Icon className="h-[18px] w-[18px] shrink-0" />
+                </span>
+                <span
+                  className={`text-[10px] mt-0.5 leading-tight truncate max-w-full ${
+                    active ? `${colorClass} font-bold` : `${colorClass} font-medium`
+                  }`}
+                >
+                  {label}
+                </span>
               </button>
             );
           })}

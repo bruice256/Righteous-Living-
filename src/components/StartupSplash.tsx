@@ -8,7 +8,7 @@ interface StartupSplashProps {
   onFinish: () => void;
 }
 
-const SPLASH_DURATION_MS = 20000;
+const SPLASH_DURATION_MS = 6000;
 
 /**
  * Custom crisp SVG emblem for Righteous Living: radiant cross rising above open scripture

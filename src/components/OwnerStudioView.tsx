@@ -649,7 +649,7 @@ export function OwnerStudioView({
   const filteredItems = filterCat === 'all' ? items : items.filter((i) => i.category === filterCat);
 
   return (
-    <div className="space-y-6 pb-20">
+    <div className="space-y-6 pb-20 w-full max-w-full min-w-0 overflow-x-clip">
       {/* Studio Header */}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
@@ -673,10 +673,10 @@ export function OwnerStudioView({
       </div>
 
       {/* Studio Segmented Tabs */}
-      <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800/70 rounded-xl w-fit">
+      <div className="grid grid-cols-2 sm:inline-flex sm:w-fit w-full max-w-full items-stretch sm:items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800/70 rounded-xl">
         <button
           onClick={() => setStudioTab('library')}
-          className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+          className={`min-w-0 px-2.5 sm:px-4 py-2 text-[11px] sm:text-sm font-medium rounded-lg transition-colors text-center leading-snug sm:whitespace-nowrap ${
             studioTab === 'library'
               ? 'bg-white dark:bg-[#1c212b] text-[#1f1f1f] dark:text-white shadow-sm'
               : 'text-slate-600 dark:text-slate-400 hover:text-[#1f1f1f] dark:hover:text-white'
@@ -686,7 +686,7 @@ export function OwnerStudioView({
         </button>
         <button
           onClick={() => setStudioTab('editor')}
-          className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+          className={`min-w-0 px-2.5 sm:px-4 py-2 text-[11px] sm:text-sm font-medium rounded-lg transition-colors text-center leading-snug sm:whitespace-nowrap ${
             studioTab === 'editor'
               ? 'bg-white dark:bg-[#1c212b] text-[#1f1f1f] dark:text-white shadow-sm'
               : 'text-slate-600 dark:text-slate-400 hover:text-[#1f1f1f] dark:hover:text-white'
@@ -696,7 +696,7 @@ export function OwnerStudioView({
         </button>
         <button
           onClick={() => setStudioTab('branding')}
-          className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+          className={`min-w-0 px-2.5 sm:px-4 py-2 text-[11px] sm:text-sm font-medium rounded-lg transition-colors text-center leading-snug sm:whitespace-nowrap ${
             studioTab === 'branding'
               ? 'bg-white dark:bg-[#1c212b] text-[#1f1f1f] dark:text-white shadow-sm'
               : 'text-slate-600 dark:text-slate-400 hover:text-[#1f1f1f] dark:hover:text-white'
@@ -707,7 +707,7 @@ export function OwnerStudioView({
         {onSaveBroadcast && (
           <button
             onClick={() => setStudioTab('updates')}
-            className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+            className={`min-w-0 px-2.5 sm:px-4 py-2 text-[11px] sm:text-sm font-medium rounded-lg transition-colors text-center leading-snug sm:whitespace-nowrap ${
               studioTab === 'updates'
                 ? 'bg-white dark:bg-[#1c212b] text-[#1f1f1f] dark:text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-[#1f1f1f] dark:hover:text-white'
@@ -755,7 +755,7 @@ export function OwnerStudioView({
           )}
 
           {/* Category Filter Rail */}
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+          <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0 pb-1">
             <button
               onClick={() => setFilterCat('all')}
               className={`rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${

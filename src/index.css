@@ -128,6 +128,8 @@
     font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
     scroll-behavior: smooth;
     -webkit-tap-highlight-color: transparent;
+    max-width: 100%;
+    overflow-x: clip;
   }
 
   h1, h2, h3, .font-display {
@@ -152,6 +154,8 @@
       radial-gradient(780px 460px at 88% 90%, rgba(168, 85, 247, 0.11), transparent 65%);
     background-repeat: no-repeat;
     background-attachment: fixed;
+    max-width: 100%;
+    overflow-x: clip;
   }
 
   button, a, input, select, textarea {

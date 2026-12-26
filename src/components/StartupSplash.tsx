@@ -87,6 +87,7 @@ export function StartupSplash({ appName, visible, onFinish }: StartupSplashProps
   const [secondsLeft, setSecondsLeft] = useState(Math.ceil(SPLASH_DURATION_MS / 1000));
   const [messageIdx, setMessageIdx] = useState(0);
   const [imgFailed, setImgFailed] = useState(false);
+  const [logoImgFailed, setLogoImgFailed] = useState(false);
 
   useEffect(() => {
     if (!visible) return;
@@ -182,8 +183,17 @@ export function StartupSplash({ appName, visible, onFinish }: StartupSplashProps
                     'conic-gradient(from 0deg, #ef4444, #f59e0b, #eab308, #10b981, #06b6d4, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
                 }}
               />
-              <div className="relative rounded-full bg-slate-950/75 p-2 backdrop-blur-md shadow-2xl ring-2 ring-white/25">
-                <RighteousLivingLogoMark className="h-16 w-16 sm:h-20 sm:w-20" />
+              <div className="relative rounded-full bg-slate-950/75 p-1.5 backdrop-blur-md shadow-2xl ring-2 ring-white/30">
+                {!logoImgFailed ? (
+                  <img
+                    src="/pwa-192x192.png"
+                    alt={`${appName} icon`}
+                    onError={() => setLogoImgFailed(true)}
+                    className="h-16 w-16 sm:h-20 sm:w-20 rounded-full object-cover shadow-lg"
+                  />
+                ) : (
+                  <RighteousLivingLogoMark className="h-16 w-16 sm:h-20 sm:w-20" />
+                )}
               </div>
             </motion.div>
 

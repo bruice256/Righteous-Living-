@@ -30,6 +30,7 @@ import {
   Copy,
   ListMusic,
   Check,
+  PictureInPicture2,
 } from 'lucide-react';
 import type {
   AmbientPreset,
@@ -64,6 +65,12 @@ import { SafeImage } from './SafeImage';
 import { ScriptureText } from './ScriptureText';
 import type { BibleRefTarget } from '../lib/bibleRefParser';
 import { buildPhraseSegments, findActivePhraseIndex } from '../lib/phraseHighlight';
+import {
+  FloatingPiPFrame,
+  clampPiPRect,
+  computeDefaultPiPRect,
+  type PiPRect,
+} from './FloatingPiPFrame';
 
 interface SessionPlayerModalProps {
   item: ContentItem;
@@ -71,6 +78,7 @@ interface SessionPlayerModalProps {
   onSelectQueueItem: (item: ContentItem) => void;
   isOpen: boolean;
   onMinimize: () => void;
+  onExpand?: () => void;
   onClose: () => void;
   prefs: UserPreferences;
   onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
@@ -108,6 +116,7 @@ export function SessionPlayerModal({
   onSelectQueueItem,
   isOpen,
   onMinimize,
+  onExpand,
   onClose,
   prefs,
   onUpdatePrefs,
@@ -220,10 +229,23 @@ export function SessionPlayerModal({
   const [copiedCueId, setCopiedCueId] = useState<string | null>(null);
   const [savedCueId, setSavedCueId] = useState<string | null>(null);
   const [mediaError, setMediaError] = useState('');
+  const videoSlotRef = useRef<HTMLDivElement | null>(null);
+  const [videoAspect, setVideoAspect] = useState(16 / 9);
+  const [slotBox, setSlotBox] = useState<PiPRect | null>(null);
+  const [pipSizeStep, setPipSizeStep] = useState<0 | 1 | 2>(1);
+  const [pipRect, setPipRect] = useState<PiPRect>(() => computeDefaultPiPRect(16 / 9, item.mediaType === 'video', 1));
+  const [isNativePiP, setIsNativePiP] = useState(false);
+
+  const canNativePiP =
+    typeof document !== 'undefined' &&
+    Boolean((document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled);
 
   useEffect(() => {
     setIsPlaying(false);
     setMediaError('');
+    setVideoAspect(16 / 9);
+    setSlotBox(null);
+    setPipRect(computeDefaultPiPRect(16 / 9, item.mediaType === 'video', pipSizeStep));
     const startPos = isCompleted ? 0 : Math.min(initialPositionSec, Math.max(0, estimatedDuration - 2));
     setCurrentTime(startPos);
     setDuration(estimatedDuration);
@@ -234,6 +256,88 @@ export function SessionPlayerModal({
     }
     ambientEngine.stop();
   }, [item.id]);
+
+  // Keep the single <video> element aligned pixel-for-pixel over its full-player slot
+  useEffect(() => {
+    if (!isVideo || !isOpen || focusMode) {
+      setSlotBox(null);
+      return;
+    }
+    const updateSlot = () => {
+      const el = videoSlotRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      if (r.width > 10 && r.height > 10) {
+        setSlotBox({
+          x: Math.round(r.left),
+          y: Math.round(r.top),
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+        });
+      }
+    };
+    updateSlot();
+    const raf1 = requestAnimationFrame(updateSlot);
+    const t1 = window.setTimeout(updateSlot, 120);
+    const t2 = window.setTimeout(updateSlot, 320);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSlot) : null;
+    if (ro && videoSlotRef.current) ro.observe(videoSlotRef.current);
+    window.addEventListener('resize', updateSlot);
+    window.addEventListener('scroll', updateSlot, true);
+    return () => {
+      cancelAnimationFrame(raf1);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      ro?.disconnect();
+      window.removeEventListener('resize', updateSlot);
+      window.removeEventListener('scroll', updateSlot, true);
+    };
+  }, [isVideo, isOpen, focusMode, videoAspect, panel]);
+
+  const handleCyclePiPSize = useCallback(() => {
+    setPipSizeStep((prev) => {
+      const next = ((prev + 1) % 3) as 0 | 1 | 2;
+      setPipRect((curr) => {
+        const sized = computeDefaultPiPRect(videoAspect, isVideo, next);
+        return clampPiPRect({ x: curr.x + curr.width - sized.width, y: curr.y + curr.height - sized.height, width: sized.width, height: sized.height }, isVideo ? 148 : 200, isVideo ? 88 : 82);
+      });
+      return next;
+    });
+  }, [videoAspect, isVideo]);
+
+  const handleToggleNativePiP = useCallback(async () => {
+    const videoEl = mediaRef.current;
+    if (!isVideo || !videoEl || !(videoEl instanceof HTMLVideoElement)) return;
+    try {
+      const doc = document as Document & {
+        pictureInPictureElement?: Element | null;
+        exitPictureInPicture?: () => Promise<void>;
+      };
+      if (doc.pictureInPictureElement === videoEl) {
+        await doc.exitPictureInPicture?.();
+      } else if ('requestPictureInPicture' in videoEl) {
+        await videoEl.requestPictureInPicture();
+      }
+    } catch {
+      // Ignore unsupported browser PiP errors
+    }
+  }, [isVideo]);
+
+  const showFloatingPiP = !isOpen || (isVideo && focusMode);
+  const dockVideoInModal = isVideo && isOpen && !focusMode;
+
+  useEffect(() => {
+    const el = mediaRef.current;
+    if (!isVideo || !(el instanceof HTMLVideoElement)) return;
+    const onEnter = () => setIsNativePiP(true);
+    const onLeave = () => setIsNativePiP(false);
+    el.addEventListener('enterpictureinpicture', onEnter);
+    el.addEventListener('leavepictureinpicture', onLeave);
+    return () => {
+      el.removeEventListener('enterpictureinpicture', onEnter);
+      el.removeEventListener('leavepictureinpicture', onLeave);
+    };
+  }, [isVideo, resolvedMediaUrl]);
 
   useEffect(() => {
     if (mediaRef.current) {
@@ -502,6 +606,14 @@ export function SessionPlayerModal({
     if (Number.isFinite(mediaRef.current.duration) && mediaRef.current.duration > 0) {
       setDuration(mediaRef.current.duration);
     }
+    if (mediaRef.current instanceof HTMLVideoElement && mediaRef.current.videoWidth > 0 && mediaRef.current.videoHeight > 0) {
+      const nextRatio = Math.min(2.6, Math.max(0.42, mediaRef.current.videoWidth / mediaRef.current.videoHeight));
+      setVideoAspect((prev) => {
+        if (Math.abs(prev - nextRatio) < 0.02) return prev;
+        setPipRect(computeDefaultPiPRect(nextRatio, true, pipSizeStep));
+        return nextRatio;
+      });
+    }
   };
 
   const handleMediaEnded = () => {
@@ -590,6 +702,127 @@ export function SessionPlayerModal({
         />
       )}
 
+      {/* Single persistent <video> element: docked inside full player OR floating seamlessly in PiP (supports 1:1, 16:9, 3:4, 4:3, 9:16 & all ratios) */}
+      {isVideo && (
+        <div
+          style={
+            dockVideoInModal
+              ? slotBox
+                ? {
+                    position: 'fixed',
+                    left: `${slotBox.x}px`,
+                    top: `${slotBox.y}px`,
+                    width: `${slotBox.width}px`,
+                    height: `${slotBox.height}px`,
+                    zIndex: 55,
+                  }
+                : {
+                    position: 'fixed',
+                    left: '-9999px',
+                    top: '-9999px',
+                    width: '1px',
+                    height: '1px',
+                  }
+              : {
+                  position: 'fixed',
+                  left: `${pipRect.x}px`,
+                  top: `${pipRect.y}px`,
+                  width: `${pipRect.width}px`,
+                  height: `${pipRect.height}px`,
+                  zIndex: 59,
+                }
+          }
+          className={`overflow-hidden bg-black ${
+            dockVideoInModal ? 'rounded-2xl shadow-sm' : 'rounded-2xl shadow-2xl pointer-events-none'
+          }`}
+        >
+          <video
+            ref={(el) => {
+              mediaRef.current = el;
+            }}
+            src={resolvedMediaUrl}
+            poster={item.coverImageUrl || cat.defaultCover}
+            controls={dockVideoInModal}
+            playsInline
+            muted={isMuted}
+            loop={loop}
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => setIsPlaying(false)}
+            onTimeUpdate={handleMediaTimeUpdate}
+            onLoadedMetadata={handleMediaTimeUpdate}
+            onEnded={handleMediaEnded}
+            onError={() => setMediaError('Video file could not be loaded.')}
+            className="w-full h-full object-contain bg-black"
+          />
+          {isNativePiP && !dockVideoInModal && (
+            <div className="absolute inset-0 flex items-center justify-center bg-slate-950/85 text-[11px] font-medium text-white/90 text-center px-3">
+              Playing in system Picture-in-Picture
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Draggable, Resizable Floating PiP Controls Window (Video, Audio, or any active session) */}
+      {showFloatingPiP && (
+        <FloatingPiPFrame
+          title={item.title}
+          isVideo={isVideo}
+          isPlaying={isPlaying}
+          isMuted={isMuted}
+          currentTime={currentTime}
+          duration={duration || estimatedDuration}
+          aspectRatio={videoAspect}
+          canNativePiP={canNativePiP}
+          sizeStep={pipSizeStep}
+          rect={pipRect}
+          onChangeRect={setPipRect}
+          onCycleSize={handleCyclePiPSize}
+          onTogglePlay={() => void togglePlay()}
+          onToggleMute={() => setIsMuted((m) => !m)}
+          onSeekDelta={(delta) => seekTo(currentTime + delta)}
+          onNativePiP={() => void handleToggleNativePiP()}
+          onExpand={() => {
+            if (isOpen && focusMode) {
+              setFocusMode(false);
+            } else {
+              // Restore full-screen player via parent by tapping expand button
+              onSaveProgress(item, currentTime, duration || estimatedDuration, false);
+              if (onExpand) onExpand();
+            }
+          }}
+          onClose={onClose}
+        >
+          {!isVideo ? (
+            <div className="relative h-full w-full flex items-center gap-2.5 px-3 bg-gradient-to-br from-indigo-950 via-slate-900 to-purple-950">
+              <div className="relative h-12 w-12 shrink-0 rounded-xl overflow-hidden ring-1 ring-white/25 shadow-md">
+                <SafeImage
+                  src={item.coverImageUrl || cat.defaultCover}
+                  alt={item.title}
+                  category={item.category}
+                  className="h-full w-full object-cover"
+                />
+                {isPlaying && (
+                  <span className="absolute bottom-1 right-1 flex items-end gap-[2px] h-3 bg-black/55 px-1 py-0.5 rounded" aria-hidden="true">
+                    <span className="w-[2px] h-full rounded-full bg-amber-300 eq-bar" />
+                    <span className="w-[2px] h-full rounded-full bg-emerald-300 eq-bar eq-bar-2" />
+                    <span className="w-[2px] h-full rounded-full bg-sky-300 eq-bar eq-bar-3" />
+                  </span>
+                )}
+              </div>
+              <div className="min-w-0 flex-1 pr-1">
+                <p className="text-xs font-semibold text-white truncate">{item.title}</p>
+                <p className="text-[10px] text-sky-200/85 truncate">{cat.label}</p>
+                <p className="mt-0.5 text-[10px] font-mono tabular-nums text-white/75">
+                  {formatTime(currentTime)} / {formatTime(duration || estimatedDuration)}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="h-full w-full bg-transparent" />
+          )}
+        </FloatingPiPFrame>
+      )}
+
       <AnimatePresence>
         {isOpen && (
           <motion.div
@@ -629,6 +862,14 @@ export function SessionPlayerModal({
               </div>
 
               <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  onClick={onMinimize}
+                  className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  aria-label="Float in Picture-in-Picture window"
+                  title="Float window (Picture-in-Picture)"
+                >
+                  <PictureInPicture2 className="h-4 w-4 text-[var(--accent)]" />
+                </button>
                 <button
                   onClick={() => setFocusMode((f) => !f)}
                   className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
@@ -673,23 +914,14 @@ export function SessionPlayerModal({
                 >
                   <div className="max-w-md mx-auto">
                     {isVideo ? (
-                      <div className="relative overflow-hidden rounded-2xl bg-black aspect-video shadow-sm">
-                        <video
-                          ref={(el) => {
-                            mediaRef.current = el;
+                      <div className="flex items-center justify-center">
+                        <div
+                          ref={videoSlotRef}
+                          style={{
+                            aspectRatio: `${videoAspect}`,
+                            maxHeight: '46vh',
                           }}
-                          src={resolvedMediaUrl}
-                          poster={item.coverImageUrl || cat.defaultCover}
-                          controls
-                          playsInline
-                          muted={isMuted}
-                          loop={loop}
-                          onPlay={() => setIsPlaying(true)}
-                          onPause={() => setIsPlaying(false)}
-                          onTimeUpdate={handleMediaTimeUpdate}
-                          onLoadedMetadata={handleMediaTimeUpdate}
-                          onEnded={handleMediaEnded}
-                          className="w-full h-full object-contain"
+                          className="w-full max-w-full rounded-2xl bg-black/90 overflow-hidden shadow-sm lg:!max-h-[62vh]"
                         />
                       </div>
                     ) : (

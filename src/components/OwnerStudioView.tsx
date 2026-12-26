@@ -1051,7 +1051,7 @@ export function OwnerStudioView({
                   </span>
                   <input
                     type="file"
-                    accept="audio/*,video/*,.pdf,.epub,.txt,.mp3,.m4a,.wav,.ogg,.mp4,.webm"
+                    accept="audio/*,video/*,.pdf,.epub,.txt,.mp3,.m4a,.wav,.ogg,.mp4,.m4v,.webm,.mov,.mkv,.3gp,.ogv,.avi"
                     className="hidden"
                     disabled={uploadingMedia}
                     onChange={(e) => {
@@ -1194,17 +1194,20 @@ export function OwnerStudioView({
                 {syncPreviewUrl && (draft.mediaType === 'audio' || draft.mediaType === 'video') && (
                   <div className="rounded-2xl bg-[var(--surface-tint)] p-4 space-y-3">
                     {draft.mediaType === 'video' ? (
-                      <video
-                        ref={(el) => {
-                          syncAudioRef.current = el;
-                        }}
-                        src={syncPreviewUrl}
-                        controls
-                        onTimeUpdate={(e) => setSyncTime((e.target as HTMLVideoElement).currentTime)}
-                        onPlay={() => setSyncPlaying(true)}
-                        onPause={() => setSyncPlaying(false)}
-                        className="w-full max-h-48 rounded-xl bg-black"
-                      />
+                      <div className="flex justify-center rounded-xl bg-black overflow-hidden">
+                        <video
+                          ref={(el) => {
+                            syncAudioRef.current = el;
+                          }}
+                          src={syncPreviewUrl}
+                          controls
+                          playsInline
+                          onTimeUpdate={(e) => setSyncTime((e.target as HTMLVideoElement).currentTime)}
+                          onPlay={() => setSyncPlaying(true)}
+                          onPause={() => setSyncPlaying(false)}
+                          className="max-h-72 w-auto max-w-full object-contain"
+                        />
+                      </div>
                     ) : (
                       <audio
                         ref={(el) => {

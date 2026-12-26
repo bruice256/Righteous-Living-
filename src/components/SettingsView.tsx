@@ -25,6 +25,7 @@ import type {
 import { AMBIENT_PRESETS, COLOR_THEMES, CREATOR_PROFILE, formatBytes } from '../types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { AuthPanel } from './AuthPanel';
+import { getDailyReminderMessage, showDailyNotification } from '../lib/dailyReminder';
 
 interface SettingsViewProps {
   prefs: UserPreferences;
@@ -40,6 +41,7 @@ interface SettingsViewProps {
   isOwner: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
+  onNotice?: (msg: string) => void;
 }
 
 export function SettingsView({
@@ -56,14 +58,49 @@ export function SettingsView({
   isOwner,
   onSignIn,
   onSignOut,
+  onNotice,
 }: SettingsViewProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
+  const notifPermission =
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+
   const requestNotificationPermission = async (enable: boolean) => {
-    if (enable && typeof Notification !== 'undefined' && Notification.permission === 'default') {
-      await Notification.requestPermission();
+    if (enable && typeof Notification !== 'undefined') {
+      const result =
+        Notification.permission === 'default'
+          ? await Notification.requestPermission()
+          : Notification.permission;
+      if (result === 'granted') {
+        onUpdatePrefs({ reminderEnabled: true });
+        onNotice?.('Daily Righteous Living reminders enabled!');
+        return;
+      }
+      if (result === 'denied') {
+        onUpdatePrefs({ reminderEnabled: false });
+        onNotice?.('Notifications are blocked in your browser/app settings.');
+        return;
+      }
     }
     onUpdatePrefs({ reminderEnabled: enable });
+  };
+
+  const handleSendTestNotification = async () => {
+    if (typeof Notification === 'undefined') {
+      onNotice?.('Notifications are not supported on this browser.');
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === 'default') {
+      perm = await Notification.requestPermission();
+    }
+    if (perm !== 'granted') {
+      onNotice?.('Please allow notifications first to preview the daily reminder.');
+      return;
+    }
+    const sample = getDailyReminderMessage();
+    const ok = await showDailyNotification(sample.title, sample.body);
+    onNotice?.(ok ? 'Daily reminder notification sent!' : 'Could not display notification.');
   };
 
   const downloadKitHref = `/api/export-android-kit?appName=${encodeURIComponent(appSettings.appName && appSettings.appName !== 'Selah' ? appSettings.appName : 'Righteous Living')}&packageId=com.selah.dailyprayer`;
@@ -353,28 +390,55 @@ export function SettingsView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <Bell className="h-4 w-4 text-[var(--accent)]" />
-            <div>
-              <p className="text-sm font-medium">Daily Prayer Reminder</p>
-              <p className="text-xs text-slate-500">Local preference saved on your device</p>
+        <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5">
+              <Bell className="h-4 w-4 text-[var(--accent)]" />
+              <div>
+                <p className="text-sm font-medium">Daily Prayer Reminder</p>
+                <p className="text-xs text-slate-500">
+                  {notifPermission === 'denied'
+                    ? 'Blocked in browser/app settings — allow notifications to receive daily invites.'
+                    : prefs.reminderEnabled && notifPermission === 'granted'
+                      ? `Daily encouraging reminder set for ${prefs.reminderTime || '07:00'} (local, free).`
+                      : 'Receive a warm daily invitation to pray, read Scripture, and grow in Righteous Living.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <input
+                type="time"
+                value={prefs.reminderTime}
+                onChange={(e) => onUpdatePrefs({ reminderTime: e.target.value })}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-xs tabular-nums"
+              />
+              <input
+                type="checkbox"
+                checked={prefs.reminderEnabled}
+                onChange={(e) => void requestNotificationPermission(e.target.checked)}
+                className="h-5 w-5 rounded accent-[var(--accent)]"
+                aria-label="Enable daily prayer reminder"
+              />
             </div>
           </div>
-          <div className="flex items-center gap-3">
-            <input
-              type="time"
-              value={prefs.reminderTime}
-              onChange={(e) => onUpdatePrefs({ reminderTime: e.target.value })}
-              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-xs tabular-nums"
-            />
-            <input
-              type="checkbox"
-              checked={prefs.reminderEnabled}
-              onChange={(e) => void requestNotificationPermission(e.target.checked)}
-              className="h-5 w-5 rounded accent-[var(--accent)]"
-            />
-          </div>
+          {notifPermission !== 'unsupported' && (
+            <div className="flex items-center justify-between gap-3 pl-6">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Status:{' '}
+                <strong className={notifPermission === 'granted' ? 'text-emerald-600 dark:text-emerald-400' : notifPermission === 'denied' ? 'text-rose-600 dark:text-rose-400' : ''}>
+                  {notifPermission === 'granted' ? 'Allowed' : notifPermission === 'denied' ? 'Blocked' : 'Not enabled yet'}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleSendTestNotification()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+              >
+                <Bell className="h-3 w-3 text-[var(--accent)]" />
+                Send Test Notification
+              </button>
+            </div>
+          )}
         </div>
       </section>
 

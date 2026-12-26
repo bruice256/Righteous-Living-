@@ -23,7 +23,6 @@ import {
 } from 'firebase/firestore';
 import {
   Play,
-  Pause,
   Bookmark,
   BookmarkCheck,
   Download,
@@ -120,8 +119,9 @@ import { BibleView } from './components/BibleView';
 import { ChatView } from './components/ChatView';
 import { SacredAmbientLayer } from './components/SacredAmbientLayer';
 import { ScriptureText } from './components/ScriptureText';
-import { StartupSplash, RighteousLivingLogoMark } from './components/StartupSplash';
+import { StartupSplash } from './components/StartupSplash';
 import type { BibleRefTarget } from './lib/bibleRefParser';
+import { checkAndFireDailyReminder } from './lib/dailyReminder';
 
 const PREFS_LOCAL_KEY = 'selah_user_prefs_v1';
 const LOCAL_JOURNAL_KEY = 'selah_local_journal_v1';
@@ -235,8 +235,6 @@ function RighteousLivingApp() {
   // Active player state
   const [activeSession, setActiveSession] = useState<ContentItem | null>(null);
   const [playerOpen, setPlayerOpen] = useState(false);
-  const [miniMeta, setMiniMeta] = useState({ isPlaying: false, currentTime: 0, duration: 0 });
-  const [toggleSignal, setToggleSignal] = useState(0);
 
   const [toastMsg, setToastMsg] = useState('');
 
@@ -259,6 +257,25 @@ function RighteousLivingApp() {
   useEffect(() => {
     void testConnection();
   }, []);
+
+  // Daily encouraging Righteous Living reminder notification scheduler (zero-cost, device-local)
+  useEffect(() => {
+    if (!prefs.reminderEnabled) return;
+    void checkAndFireDailyReminder(prefs);
+    const intervalId = window.setInterval(() => {
+      void checkAndFireDailyReminder(prefs);
+    }, 30000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkAndFireDailyReminder(prefs);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [prefs.reminderEnabled, prefs.reminderTime]);
 
   // Apply theme, dark mode, and reduced motion preferences to <html>
   useEffect(() => {
@@ -1023,7 +1040,11 @@ function RighteousLivingApp() {
             onClick={() => setActiveView('today')}
             className="inline-flex items-center gap-2 font-display text-lg font-extrabold tracking-tight whitespace-nowrap shrink-0"
           >
-            <RighteousLivingLogoMark className="h-7 w-7 shrink-0" />
+            <img
+              src="/pwa-192x192.png"
+              alt={displayAppName}
+              className="h-8 w-8 rounded-xl shrink-0 object-cover shadow-sm ring-1 ring-white/30"
+            />
             <span className="rl-gradient-brand">{displayAppName}</span>
           </button>
 
@@ -2002,65 +2023,12 @@ function RighteousLivingApp() {
                 isOwner={isOwner}
                 onSignIn={() => void handleSignIn()}
                 onSignOut={() => void handleSignOut()}
+                onNotice={showToast}
               />
             </motion.div>
           )}
         </AnimatePresence>
       </main>
-
-      {/* Minimized Floating Audio Mini-Player */}
-      <AnimatePresence>
-        {activeSession && !playerOpen && (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            className="fixed bottom-16 md:bottom-4 left-3 right-3 md:left-auto md:right-6 md:w-96 z-40 rounded-2xl bg-white/95 dark:bg-[#1c2028]/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 shadow-lg overflow-hidden"
-          >
-            <div className="h-[3px] w-full bg-slate-200/70 dark:bg-slate-700/70">
-              <div
-                className="h-full bg-[var(--accent)] transition-[width] duration-150"
-                style={{
-                  width: `${miniMeta.duration > 0 ? Math.min(100, (miniMeta.currentTime / miniMeta.duration) * 100) : 0}%`,
-                }}
-              />
-            </div>
-            <div className="flex items-center gap-3 p-2.5">
-              <button
-                onClick={() => setPlayerOpen(true)}
-                className="flex items-center gap-3 min-w-0 flex-1 text-left"
-              >
-                <SafeImage
-                  src={activeSession.coverImageUrl || CATEGORY_MAP[activeSession.category].defaultCover}
-                  alt={activeSession.title}
-                  category={activeSession.category}
-                  className="h-11 w-11 rounded-xl object-cover shrink-0"
-                />
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold truncate">{activeSession.title}</p>
-                  <p className="text-[11px] text-slate-500 tabular-nums truncate">
-                    {formatTime(miniMeta.currentTime)} / {formatTime(miniMeta.duration)}
-                  </p>
-                </div>
-              </button>
-              <button
-                onClick={() => setToggleSignal((s) => s + 1)}
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-fg)] shrink-0"
-                aria-label={miniMeta.isPlaying ? 'Pause' : 'Play'}
-              >
-                {miniMeta.isPlaying ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current ml-0.5" />}
-              </button>
-              <button
-                onClick={() => setActiveSession(null)}
-                className="flex h-8 w-8 items-center justify-center rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
-                aria-label="Close player"
-              >
-                ×
-              </button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       {/* Mobile Fixed Bottom Navigation Bar (respects thumb zone & <= 15% sticky cap) */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-15 bg-white/92 dark:bg-[#14171d]/92 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800/80 pb-safe">
@@ -2109,6 +2077,7 @@ function RighteousLivingApp() {
           onSelectQueueItem={openSession}
           isOpen={playerOpen}
           onMinimize={() => setPlayerOpen(false)}
+          onExpand={() => setPlayerOpen(true)}
           onClose={() => {
             setPlayerOpen(false);
             setActiveSession(null);
@@ -2128,8 +2097,6 @@ function RighteousLivingApp() {
           onPrev={() => playNextPrev(-1)}
           isSignedIn={Boolean(user)}
           onRequestSignIn={() => void handleSignIn()}
-          onPlaybackMeta={setMiniMeta}
-          externalToggleSignal={toggleSignal}
           onOpenBibleRef={openBibleRef}
         />
       )}

@@ -946,50 +946,145 @@ function RighteousLivingApp() {
     item: Omit<ContentItem, 'createdAt' | 'updatedAt'>,
     isNew: boolean,
   ) => {
-    if (!user || !isOwner) return;
-    const docRef = doc(db, 'content', item.id);
+    if (!user || !isOwner) {
+      throw new Error('Please sign in with the verified owner account before saving.');
+    }
+
+    const safeId = /^[a-zA-Z0-9_\-]+$/.test(item.id || '') && (item.id || '').length <= 128
+      ? item.id
+      : `item_${Date.now()}`;
+    const safeCategory: ContentCategory = CATEGORY_MAP[item.category] ? item.category : 'meditation';
+    const safePublishDate = /^\d{4}-\d{2}-\d{2}$/.test(item.publishDate || '')
+      ? item.publishDate
+      : getTodayIsoDate();
+    const safeMediaType = (['audio', 'video', 'document', 'none'] as const).includes(item.mediaType)
+      ? item.mediaType
+      : 'none';
+    const safeAmbient = (['none', 'warm_pad', 'soft_rain', 'dawn_chime', 'gentle_drone'] as const).includes(
+      item.ambientPreset || 'none',
+    )
+      ? (item.ambientPreset || 'none')
+      : 'none';
+
+    const sanitizeSafeUrl = (raw?: string): string => {
+      const s = (raw || '').trim().slice(0, 500);
+      if (
+        !s ||
+        s.startsWith('https://') ||
+        s.startsWith('http://') ||
+        s.startsWith('/api/') ||
+        s.startsWith('/src/assets/') ||
+        s.startsWith('/assets/') ||
+        s.startsWith('firestore://')
+      ) {
+        return s;
+      }
+      return '';
+    };
+
+    const sanitizeCoverUrl = (raw?: string): string => {
+      const s = (raw || '').trim();
+      if (!s) return CATEGORY_MAP[safeCategory].defaultCover;
+      if (
+        s.length <= 200000 &&
+        /^data:image\/(jpeg|jpg|png|webp);base64,/.test(s)
+      ) {
+        return s;
+      }
+      const checked = sanitizeSafeUrl(s);
+      return checked || CATEGORY_MAP[safeCategory].defaultCover;
+    };
+
+    const cleanCues = (Array.isArray(item.cues) ? item.cues : [])
+      .filter((c) => c && typeof c.text === 'string' && c.text.trim().length > 0)
+      .slice(0, 200)
+      .map((c, idx) => {
+        const startSec = Number.isFinite(Number(c.startSec)) ? Math.max(0, Number(c.startSec)) : 0;
+        const endSec = Number.isFinite(Number(c.endSec)) ? Math.max(startSec, Number(c.endSec)) : startSec + 4;
+        const cleanCue: Record<string, unknown> = {
+          id: String(c.id || `cue_${idx + 1}`).slice(0, 64),
+          startSec: Number(startSec.toFixed(2)),
+          endSec: Number(endSec.toFixed(2)),
+          text: c.text.trim().slice(0, 1500),
+        };
+        if (typeof c.label === 'string' && c.label.trim()) {
+          cleanCue.label = c.label.trim().slice(0, 120);
+        }
+        return cleanCue;
+      });
+
+    const rawDur = Number(item.durationSec);
+    const safeDurationSec = Number.isFinite(rawDur)
+      ? Math.max(0, Math.min(86400, Math.round(rawDur)))
+      : 0;
+    const rawSize = Number(item.fileSizeBytes);
+    const safeSizeBytes = Number.isFinite(rawSize)
+      ? Math.max(0, Math.min(524288000, Math.round(rawSize)))
+      : 0;
+    const rawChunkCount = Number(item.chunkCount);
+    const safeChunkCount = Number.isFinite(rawChunkCount)
+      ? Math.max(0, Math.min(200, Math.floor(rawChunkCount)))
+      : 0;
+
+    const basePayload: Record<string, unknown> = {
+      title: (item.title || 'Untitled').trim().slice(0, 140),
+      subtitle: (item.subtitle || '').trim().slice(0, 240),
+      category: safeCategory,
+      publishDate: safePublishDate,
+      speaker: (item.speaker || '').trim().slice(0, 100),
+      scriptureRef: (item.scriptureRef || '').trim().slice(0, 120),
+      summary: (item.summary || '').trim().slice(0, 1500),
+      durationSec: safeDurationSec,
+      mediaType: safeMediaType,
+      mediaUrl: sanitizeSafeUrl(item.mediaUrl),
+      downloadUrl: sanitizeSafeUrl(item.downloadUrl),
+      coverImageUrl: sanitizeCoverUrl(item.coverImageUrl),
+      fileName: (item.fileName || '').slice(0, 200),
+      fileSizeBytes: safeSizeBytes,
+      mimeType: (item.mimeType || '').slice(0, 120),
+      chunkCount: safeChunkCount,
+      cues: cleanCues,
+      ambientPreset: safeAmbient,
+      published: Boolean(item.published),
+      featured: Boolean(item.featured),
+    };
+
+    const docRef = doc(db, 'content', safeId);
     try {
       await withFreshOwnerWrite(async () => {
         if (isNew) {
-          const cleanItem = { ...item };
-          delete cleanItem.isBuiltInOffline;
           await setDoc(docRef, {
-            ...cleanItem,
+            id: safeId,
+            ...basePayload,
             createdBy: user.uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         } else {
-          const updatePayload: Record<string, unknown> = {
-            title: item.title,
-            subtitle: item.subtitle || '',
-            category: item.category,
-            publishDate: item.publishDate,
-            speaker: item.speaker || '',
-            scriptureRef: item.scriptureRef || '',
-            summary: item.summary || '',
-            durationSec: item.durationSec,
-            mediaType: item.mediaType,
-            mediaUrl: item.mediaUrl || '',
-            downloadUrl: item.downloadUrl || '',
-            coverImageUrl: item.coverImageUrl || '',
-            fileName: item.fileName || '',
-            fileSizeBytes: item.fileSizeBytes || 0,
-            mimeType: item.mimeType || '',
-            chunkCount: item.chunkCount || 0,
-            cues: item.cues || [],
-            ambientPreset: item.ambientPreset || 'none',
-            published: item.published,
-            featured: Boolean(item.featured),
+          await updateDoc(docRef, {
+            ...basePayload,
             updatedAt: serverTimestamp(),
-          };
-          await updateDoc(docRef, updatePayload);
+          });
         }
       });
-      await fetchContent(true);
+
+      const savedLocal = {
+        id: safeId,
+        ...(basePayload as unknown as Omit<ContentItem, 'id'>),
+        createdBy: isNew ? user.uid : item.createdBy || user.uid,
+      } as ContentItem;
+
+      setContentItems((prev) => {
+        const filtered = prev.filter((c) => c.id !== safeId);
+        return [savedLocal, ...filtered].sort((a, b) =>
+          a.publishDate < b.publishDate ? 1 : a.publishDate > b.publishDate ? -1 : 0,
+        );
+      });
+
+      void fetchContent(true).catch(() => undefined);
       showToast(isNew ? 'Content published!' : 'Changes saved.');
     } catch (err) {
-      handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, `content/${item.id}`);
+      handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, `content/${safeId}`);
     }
   };
 

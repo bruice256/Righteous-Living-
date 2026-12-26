@@ -387,6 +387,7 @@ export function OwnerStudioView({
       fileName: item.fileName || '',
       fileSizeBytes: item.fileSizeBytes || 0,
       mimeType: item.mimeType || '',
+      chunkCount: item.chunkCount || 0,
       cues: item.cues ? item.cues.map((c) => ({ ...c })) : [],
       ambientPreset: item.ambientPreset || 'none',
       published: item.published,
@@ -565,7 +566,9 @@ export function OwnerStudioView({
 
   const handleSave = async () => {
     if (!draft.title.trim()) {
-      setUploadError('Please enter a title before saving.');
+      const msg = 'Please enter a title before saving.';
+      setUploadError(msg);
+      onAuthNotice?.(msg);
       return;
     }
     setSaving(true);
@@ -575,6 +578,9 @@ export function OwnerStudioView({
       await ensureFreshAuthToken(false);
       const cleanCues = (draft.cues || []).filter((c) => c.text.trim().length > 0).slice(0, 200);
       const maxCueEnd = cleanCues.length ? Math.ceil(cleanCues[cleanCues.length - 1].endSec) : 0;
+      const safeDuration = Number.isFinite(Number(draft.durationSec)) && Number(draft.durationSec) > 0
+        ? Math.round(Number(draft.durationSec))
+        : maxCueEnd;
       await onSaveItem(
         {
           ...draft,
@@ -583,7 +589,10 @@ export function OwnerStudioView({
           speaker: (draft.speaker || '').trim().slice(0, 100),
           scriptureRef: (draft.scriptureRef || '').trim().slice(0, 120),
           summary: (draft.summary || '').trim().slice(0, 1500),
-          durationSec: Math.max(0, draft.durationSec || maxCueEnd),
+          fileName: (draft.fileName || '').slice(0, 200),
+          mimeType: (draft.mimeType || '').slice(0, 120),
+          chunkCount: Number.isFinite(Number(draft.chunkCount)) ? Math.max(0, Math.min(200, Math.floor(Number(draft.chunkCount)))) : 0,
+          durationSec: Math.max(0, Math.min(86400, safeDuration)),
           cues: cleanCues,
         },
         editingNew,
@@ -592,7 +601,9 @@ export function OwnerStudioView({
       setTapActive(false);
       setStudioTab('library');
     } catch (err) {
-      setUploadError(extractFriendlyErrorMessage(err, 'Could not save session.'));
+      const friendly = extractFriendlyErrorMessage(err, 'Could not save session.');
+      setUploadError(friendly);
+      onAuthNotice?.(friendly);
     } finally {
       setSaving(false);
     }
@@ -1425,6 +1436,13 @@ export function OwnerStudioView({
                   )}
                 </div>
 
+                {/* Save Error Banner directly next to Publish button so mobile users always see it */}
+                {uploadError && (
+                  <div className="rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 px-4 py-3 text-xs sm:text-sm text-red-700 dark:text-red-300 break-words leading-relaxed">
+                    {extractFriendlyErrorMessage(uploadError)}
+                  </div>
+                )}
+
                 {/* Save Button */}
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-3">
                   <button
@@ -1440,7 +1458,7 @@ export function OwnerStudioView({
                     disabled={saving || uploadingMedia}
                     className="inline-flex items-center gap-2 rounded-full bg-[var(--accent)] px-6 py-2.5 text-sm font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 transition-colors"
                   >
-                    <Check className="h-4 w-4" />
+                    {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
                     {saving ? 'Saving...' : editingNew ? 'Publish Session' : 'Save Changes'}
                   </button>
                 </div>

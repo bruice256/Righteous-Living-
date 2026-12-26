@@ -71,6 +71,7 @@ service cloud.firestore {
         url.matches('^http://.*') ||
         url.matches('^/api/.*') ||
         url.matches('^/src/assets/.*') ||
+        url.matches('^/assets/.*') ||
         url.matches('^firestore://.*')
       );
     }

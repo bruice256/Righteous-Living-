@@ -8,7 +8,7 @@ interface StartupSplashProps {
   onFinish: () => void;
 }
 
-const SPLASH_DURATION_MS = 3200;
+const SPLASH_DURATION_MS = 20000;
 
 /**
  * Custom crisp SVG emblem for Righteous Living: radiant cross rising above open scripture
@@ -62,18 +62,30 @@ export function RighteousLivingLogoMark({ className = 'h-16 w-16' }: { className
 }
 
 const SPARKLES = [
-  { top: '9%', left: '12%', color: '#fde047', size: 14, delay: '0s' },
-  { top: '14%', left: '84%', color: '#67e8f9', size: 16, delay: '0.4s' },
-  { top: '28%', left: '8%', color: '#f9a8d4', size: 12, delay: '0.9s' },
-  { top: '24%', left: '90%', color: '#86efac', size: 13, delay: '0.6s' },
-  { top: '68%', left: '10%', color: '#c4b5fd', size: 15, delay: '1.1s' },
+  { top: '8%', left: '10%', color: '#fde047', size: 15, delay: '0s' },
+  { top: '12%', left: '84%', color: '#67e8f9', size: 17, delay: '0.4s' },
+  { top: '26%', left: '7%', color: '#f9a8d4', size: 13, delay: '0.9s' },
+  { top: '22%', left: '91%', color: '#86efac', size: 14, delay: '0.6s' },
+  { top: '44%', left: '5%', color: '#fdba74', size: 12, delay: '1.4s' },
+  { top: '48%', left: '93%', color: '#a78bfa', size: 13, delay: '1.0s' },
+  { top: '68%', left: '9%', color: '#c4b5fd', size: 15, delay: '1.1s' },
   { top: '72%', left: '87%', color: '#fdba74', size: 14, delay: '0.2s' },
-  { top: '86%', left: '20%', color: '#f472b6', size: 12, delay: '0.7s' },
-  { top: '84%', left: '78%', color: '#60a5fa', size: 14, delay: '1.3s' },
+  { top: '86%', left: '18%', color: '#f472b6', size: 13, delay: '0.7s' },
+  { top: '84%', left: '79%', color: '#60a5fa', size: 15, delay: '1.3s' },
+  { top: '91%', left: '50%', color: '#fde047', size: 11, delay: '0.5s' },
+];
+
+const WELCOME_VERSES = [
+  { line: 'Living rightly with God and fellow people.', sub: 'Daily Prayer · Bible · Fellowship' },
+  { line: 'Walking closely with Jesus Christ in love and discipleship.', sub: 'Guided Audio Aligned With Text' },
+  { line: '“Be still, and know that I am God.”', sub: 'Psalm 46:10' },
+  { line: '“The light shines in the darkness, and the darkness has not overcome it.”', sub: 'John 1:5' },
 ];
 
 export function StartupSplash({ appName, visible, onFinish }: StartupSplashProps) {
-  const [progress, setProgress] = useState(6);
+  const [progress, setProgress] = useState(0);
+  const [secondsLeft, setSecondsLeft] = useState(Math.ceil(SPLASH_DURATION_MS / 1000));
+  const [messageIdx, setMessageIdx] = useState(0);
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
@@ -81,17 +93,27 @@ export function StartupSplash({ appName, visible, onFinish }: StartupSplashProps
     const start = Date.now();
     const tick = setInterval(() => {
       const elapsed = Date.now() - start;
-      const pct = Math.min(100, Math.round(6 + (elapsed / SPLASH_DURATION_MS) * 94));
+      const clamped = Math.min(SPLASH_DURATION_MS, elapsed);
+      const pct = Math.min(100, (clamped / SPLASH_DURATION_MS) * 100);
+      const remaining = Math.max(0, Math.ceil((SPLASH_DURATION_MS - clamped) / 1000));
       setProgress(pct);
-    }, 60);
+      setSecondsLeft(remaining);
+      setMessageIdx(Math.min(WELCOME_VERSES.length - 1, Math.floor((clamped / SPLASH_DURATION_MS) * WELCOME_VERSES.length)));
+    }, 100);
+
     const done = setTimeout(() => {
+      setProgress(100);
+      setSecondsLeft(0);
       onFinish();
-    }, SPLASH_DURATION_MS + 120);
+    }, SPLASH_DURATION_MS);
+
     return () => {
       clearInterval(tick);
       clearTimeout(done);
     };
   }, [visible, onFinish]);
+
+  const activeMessage = WELCOME_VERSES[messageIdx];
 
   return (
     <AnimatePresence>
@@ -100,19 +122,18 @@ export function StartupSplash({ appName, visible, onFinish }: StartupSplashProps
           key="startup-splash"
           initial={{ opacity: 1 }}
           exit={{ opacity: 0, scale: 1.02 }}
-          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          onClick={onFinish}
+          transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
           role="dialog"
           aria-modal="true"
           aria-label={`Welcome to ${appName}`}
-          className="fixed inset-0 z-[100] flex flex-col items-center justify-center overflow-hidden px-5 py-8 text-white cursor-pointer select-none"
+          className="fixed inset-0 z-[100] flex flex-col items-center justify-center overflow-hidden px-5 py-8 text-white select-none"
           style={{
             background:
               'radial-gradient(circle at 15% 18%, rgba(239, 68, 68, 0.55) 0%, transparent 45%),' +
               'radial-gradient(circle at 86% 16%, rgba(14, 165, 233, 0.6) 0%, transparent 46%),' +
               'radial-gradient(circle at 18% 84%, rgba(16, 185, 129, 0.52) 0%, transparent 45%),' +
               'radial-gradient(circle at 82% 82%, rgba(236, 72, 153, 0.52) 0%, transparent 46%),' +
-              'radial-gradient(circle at 50% 50%, rgba(245, 158, 11, 0.25) 0%, transparent 55%),' +
+              'radial-gradient(circle at 50% 50%, rgba(245, 158, 11, 0.28) 0%, transparent 55%),' +
               'linear-gradient(135deg, #1e1b4b 0%, #0f172a 48%, #3b0764 100%)',
           }}
         >
@@ -129,7 +150,7 @@ export function StartupSplash({ appName, visible, onFinish }: StartupSplashProps
                   top: s.top,
                   left: s.left,
                   animationDelay: s.delay,
-                  animationDuration: '3.2s',
+                  animationDuration: '3.4s',
                 }}
                 className="sacred-star-twinkle"
               >
@@ -144,19 +165,18 @@ export function StartupSplash({ appName, visible, onFinish }: StartupSplashProps
           <motion.div
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
             className="relative z-10 flex flex-col items-center text-center max-w-md w-full space-y-5"
           >
             {/* Glowing Righteous Living Logo Emblem */}
             <motion.div
-              initial={{ scale: 0.8, rotate: -6 }}
-              animate={{ scale: 1, rotate: 0 }}
-              transition={{ duration: 0.75, ease: [0.16, 1, 0.3, 1] }}
+              animate={{ scale: [1, 1.045, 1] }}
+              transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
               className="relative flex items-center justify-center"
             >
               <div
                 aria-hidden="true"
-                className="absolute -inset-2 rounded-full blur-xl opacity-75"
+                className="absolute -inset-2.5 rounded-full blur-xl opacity-80"
                 style={{
                   background:
                     'conic-gradient(from 0deg, #ef4444, #f59e0b, #eab308, #10b981, #06b6d4, #3b82f6, #8b5cf6, #ec4899, #ef4444)',
@@ -187,7 +207,7 @@ export function StartupSplash({ appName, visible, onFinish }: StartupSplashProps
             <motion.div
               initial={{ opacity: 0, scale: 0.88 }}
               animate={{ opacity: 1, scale: 1 }}
-              transition={{ delay: 0.18, duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ delay: 0.2, duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
               className="relative p-[4px] rounded-full shadow-2xl"
             >
               <div
@@ -218,7 +238,7 @@ export function StartupSplash({ appName, visible, onFinish }: StartupSplashProps
             <motion.div
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.3, duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ delay: 0.35, duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
               className="space-y-1.5 px-2"
             >
               <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.22em] text-amber-200/95">
@@ -247,20 +267,43 @@ export function StartupSplash({ appName, visible, onFinish }: StartupSplashProps
               </p>
             </motion.div>
 
-            {/* Vibrant Rainbow Progress Timeline */}
-            <div className="w-full max-w-[240px] space-y-2 pt-1">
-              <div className="h-2 w-full rounded-full bg-white/15 overflow-hidden backdrop-blur-sm">
+            {/* Gently rotating faith highlights across the 20-second intro */}
+            <div className="min-h-[48px] flex items-center justify-center px-3">
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={messageIdx}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                  className="space-y-0.5 text-center"
+                >
+                  <p className="font-reading-serif text-xs sm:text-sm italic text-white/95 leading-snug">
+                    {activeMessage.line}
+                  </p>
+                  <p className="text-[11px] font-medium text-sky-200/85">
+                    {activeMessage.sub}
+                  </p>
+                </motion.div>
+              </AnimatePresence>
+            </div>
+
+            {/* Vibrant Rainbow Progress Timeline (20 seconds, opens automatically) */}
+            <div className="w-full max-w-[260px] space-y-2 pt-1">
+              <div className="h-2.5 w-full rounded-full bg-white/15 overflow-hidden backdrop-blur-sm ring-1 ring-white/10">
                 <div
-                  className="h-full rounded-full transition-all duration-150"
+                  className="h-full rounded-full transition-[width] duration-150 ease-linear"
                   style={{
-                    width: `${progress}%`,
+                    width: `${Math.max(2, progress)}%`,
                     backgroundImage:
                       'linear-gradient(90deg, #ef4444, #f97316, #eab308, #22c55e, #06b6d4, #3b82f6, #8b5cf6, #ec4899)',
                   }}
                 />
               </div>
-              <p className="text-[11px] text-white/75 tracking-wide">
-                Tap anywhere to enter
+              <p className="text-[11px] font-medium text-white/80 tracking-wide tabular-nums">
+                {secondsLeft > 0
+                  ? `Opening automatically in ${secondsLeft}s…`
+                  : 'Welcome to Righteous Living!'}
               </p>
             </div>
           </motion.div>

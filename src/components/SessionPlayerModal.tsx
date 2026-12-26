@@ -63,6 +63,7 @@ import {
 import { SafeImage } from './SafeImage';
 import { ScriptureText } from './ScriptureText';
 import type { BibleRefTarget } from '../lib/bibleRefParser';
+import { buildPhraseSegments, findActivePhraseIndex } from '../lib/phraseHighlight';
 
 interface SessionPlayerModalProps {
   item: ContentItem;
@@ -1229,30 +1230,37 @@ export function SessionPlayerModal({
                                   {formatTime(cue.startSec)}
                                 </span>
                               </div>
-                              <p className={`${readingFontClass} ${readingSizeClass} ${isActive ? 'font-normal' : 'font-normal'}`}>
+                              <p className={`${readingFontClass} ${readingSizeClass} font-normal`}>
                                 {isActive
                                   ? (() => {
-                                      const words = cue.text.split(/\s+/).filter(Boolean);
-                                      const totalChars = Math.max(1, words.reduce((acc, w) => acc + w.length + 1, 0));
-                                      const targetChar = (cueProgress / 100) * totalChars;
-                                      let cursor = 0;
-                                      return words.map((word, wi) => {
-                                        const start = cursor;
-                                        cursor += word.length + 1;
-                                        const isCurrent = targetChar >= start && targetChar < cursor;
-                                        const isSpoken = targetChar >= cursor;
+                                      const phrases = buildPhraseSegments(cue.text);
+                                      if (phrases.length <= 1) {
+                                        return (
+                                          <span className="text-[#111827] dark:text-white">
+                                            <ScriptureText
+                                              text={cue.text}
+                                              onOpenBibleRef={onOpenBibleRef ? (t) => { onMinimize(); onOpenBibleRef(t); } : undefined}
+                                            />
+                                          </span>
+                                        );
+                                      }
+                                      const activePhraseIdx = findActivePhraseIndex(phrases, cueProgress);
+                                      return phrases.map((phrase, pi) => {
+                                        const isCurrent = pi === activePhraseIdx;
+                                        const isSpoken = pi < activePhraseIdx;
                                         return (
                                           <span
-                                            key={wi}
-                                            className={`inline transition-all duration-150 ${
+                                            key={pi}
+                                            className={`transition-colors duration-300 ${
                                               isCurrent
-                                                ? 'px-1 -mx-1 rounded-md bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] font-medium'
+                                                ? 'px-1 -mx-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] font-medium [box-decoration-break:clone]'
                                                 : isSpoken
                                                   ? 'text-[#111827] dark:text-white'
                                                   : 'text-slate-500/80 dark:text-slate-400/75'
                                             }`}
                                           >
-                                            {word}{' '}
+                                            {phrase.text}
+                                            {pi < phrases.length - 1 ? ' ' : ''}
                                           </span>
                                         );
                                       });

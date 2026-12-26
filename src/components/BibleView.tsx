@@ -59,6 +59,7 @@ import {
   getDefaultChapterTiming,
   resolveEffectiveDuration,
 } from '../lib/bibleAudioSync';
+import { buildPhraseSegments, findActivePhraseIndex } from '../lib/phraseHighlight';
 
 interface BibleViewProps {
   prefs: UserPreferences;
@@ -1187,11 +1188,8 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
                   );
                   const isSelected = activeVerseAction === verseNum;
 
-                  const words = isFollowed ? text.split(/\s+/) : [];
-                  const totalWordChars = isFollowed ? words.reduce((s, w) => s + w.length + 1, 0) : 1;
-                  const targetChar = isFollowed ? (activeVersePct / 100) * totalWordChars : 0;
-
-                  let charCursor = 0;
+                  const phrases = isFollowed ? buildPhraseSegments(text) : [];
+                  const activePhraseIdx = isFollowed ? findActivePhraseIndex(phrases, activeVersePct) : -1;
 
                   return (
                     <div
@@ -1224,28 +1222,31 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
                           {verseNum}
                         </sup>
                         {isFollowed ? (
-                          <span>
-                            {words.map((word, wi) => {
-                              const start = charCursor;
-                              charCursor += word.length + 1;
-                              const isCurrentWord = targetChar >= start && targetChar < charCursor;
-                              const isSpoken = targetChar >= charCursor;
-                              return (
-                                <span
-                                  key={wi}
-                                  className={`transition-colors duration-150 ${
-                                    isCurrentWord
-                                      ? 'text-[var(--accent-soft-fg)] font-semibold underline decoration-[var(--accent)] decoration-2 underline-offset-4'
-                                      : isSpoken
-                                        ? 'text-[#111827] dark:text-white'
-                                        : 'text-slate-600/85 dark:text-slate-300/80'
-                                  }`}
-                                >
-                                  {word}{' '}
-                                </span>
-                              );
-                            })}
-                          </span>
+                          phrases.length <= 1 ? (
+                            <span className="text-[var(--accent-soft-fg)] font-medium">{text}</span>
+                          ) : (
+                            <span>
+                              {phrases.map((phrase, pi) => {
+                                const isCurrentPhrase = pi === activePhraseIdx;
+                                const isSpoken = pi < activePhraseIdx;
+                                return (
+                                  <span
+                                    key={pi}
+                                    className={`transition-colors duration-300 ${
+                                      isCurrentPhrase
+                                        ? 'text-[var(--accent-soft-fg)] font-semibold underline decoration-[var(--accent)] decoration-2 underline-offset-4 bg-[var(--accent)]/10 rounded px-0.5 [box-decoration-break:clone]'
+                                        : isSpoken
+                                          ? 'text-[#111827] dark:text-white'
+                                          : 'text-slate-600/80 dark:text-slate-300/75'
+                                    }`}
+                                  >
+                                    {phrase.text}
+                                    {pi < phrases.length - 1 ? ' ' : ''}
+                                  </span>
+                                );
+                              })}
+                            </span>
+                          )
                         ) : (
                           <span className="text-[#1f1f1f] dark:text-[#e6e8ec]">{text}</span>
                         )}

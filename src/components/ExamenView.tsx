@@ -292,7 +292,7 @@ export function ExamenView({
 
     setEdError('');
     setUploading(true);
-    setUploadPct(2);
+    setUploadPct(1);
     setUploadStatus('Preparing file…');
     try {
       const uploaded = await uploadMediaToFirestore(
@@ -553,29 +553,36 @@ export function ExamenView({
             <div className="space-y-2.5 rounded-xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-700 p-3.5">
               <p className="text-xs font-semibold">Audio & Aligned Subtitles (.SRT / .VTT / .LRC)</p>
               <div className="flex flex-wrap gap-2">
-                <label className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] px-3.5 py-1.5 text-xs font-medium cursor-pointer">
-                  <Upload className="h-3.5 w-3.5" />
-                  {uploading ? `${uploadStatus || 'Uploading…'}${uploadPct !== null ? ` (${uploadPct}%)` : ''}` : edMediaUrl ? 'Replace Audio' : 'Upload Audio'}
-                  <input
-                    type="file"
-                    accept="audio/*,.mp3,.m4a,.wav,.ogg"
-                    className="hidden"
-                    disabled={uploading}
-                    onChange={(e) => {
-                      const picked = e.target.files?.[0];
-                      e.target.value = '';
-                      void handleAudioFile(picked);
-                    }}
-                  />
-                </label>
-                {uploading && (
-                  <button
-                    type="button"
-                    onClick={() => uploadAbortRef.current?.abort()}
-                    className="rounded-full bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
-                  >
-                    Cancel
-                  </button>
+                {uploading && uploadPct !== null ? (
+                  <div className="flex items-center gap-2.5 flex-1 min-w-[160px] py-1">
+                    <div className="h-2.5 flex-1 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-150 ease-out rounded-full"
+                        style={{ width: `${Math.max(1, Math.min(100, uploadPct))}%` }}
+                      />
+                    </div>
+                    <span className="text-xs font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {Math.max(1, Math.min(100, uploadPct))}%
+                    </span>
+                  </div>
+                ) : (
+                  <label className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] px-3.5 py-1.5 text-xs font-medium cursor-pointer">
+                    <Upload className="h-3.5 w-3.5" />
+                    {edMediaUrl ? 'Replace Audio' : 'Upload Audio'}
+                    <input
+                      type="file"
+                      accept="audio/*,.mp3,.m4a,.wav,.ogg"
+                      className="hidden"
+                      disabled={uploading}
+                      onChange={(e) => {
+                        const input = e.currentTarget;
+                        const picked = input.files?.[0];
+                        void handleAudioFile(picked).finally(() => {
+                          input.value = '';
+                        });
+                      }}
+                    />
+                  </label>
                 )}
                 <label className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 px-3.5 py-1.5 text-xs font-medium cursor-pointer">
                   <FileText className="h-3.5 w-3.5" />

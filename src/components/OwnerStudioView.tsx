@@ -419,8 +419,8 @@ export function OwnerStudioView({
 
     setUploadError('');
     setUploadingMedia(true);
-    setUploadProgress(2);
-    setUploadStatus('Preparing file…');
+    setUploadProgress(1);
+    setUploadStatus('');
     try {
       const uploaded = await uploadMediaToFirestore(
         file,
@@ -1051,57 +1051,58 @@ export function OwnerStudioView({
                   Audio (MP3, WAV, M4A, OGG), Video (MP4, WebM), or Resource (PDF, EPUB, TXT) up to 20 MB — 100% free cloud upload, plays directly in every Android APK.
                 </p>
 
-                <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-[var(--accent)] px-4 py-6 text-center cursor-pointer transition-colors">
-                  {uploadingMedia ? (
-                    <Loader2 className="h-6 w-6 text-[var(--accent)] mb-2 animate-spin" />
+                <label
+                  className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-6 text-center transition-colors ${
+                    uploadingMedia
+                      ? 'border-emerald-500/60 bg-emerald-500/5 cursor-default'
+                      : 'border-slate-300 dark:border-slate-700 hover:border-[var(--accent)] cursor-pointer'
+                  }`}
+                >
+                  {uploadingMedia && uploadProgress !== null ? (
+                    <div className="w-full max-w-[260px] space-y-2 py-1">
+                      <div className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500 transition-all duration-150 ease-out rounded-full"
+                          style={{ width: `${Math.max(1, Math.min(100, uploadProgress))}%` }}
+                        />
+                      </div>
+                      <div className="text-sm font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                        {Math.max(1, Math.min(100, uploadProgress))}%
+                      </div>
+                    </div>
                   ) : (
-                    <Upload className="h-6 w-6 text-[var(--accent)] mb-2" />
+                    <>
+                      <Upload className="h-6 w-6 text-[var(--accent)] mb-2" />
+                      <span className="text-sm font-medium">
+                        {draft.mediaUrl
+                          ? 'Replace uploaded file'
+                          : 'Choose audio, video, or PDF file'}
+                      </span>
+                      <span className="mt-1.5 text-xs text-slate-500">
+                        {draft.fileName
+                          ? `${draft.fileName}${draft.fileSizeBytes ? ` (${formatBytes(draft.fileSizeBytes)})` : ''}`
+                          : 'Uploads directly to cloud — plays on every Android APK'}
+                      </span>
+                    </>
                   )}
-                  <span className="text-sm font-medium">
-                    {uploadingMedia
-                      ? `${uploadStatus || 'Uploading…'}${uploadProgress !== null ? ` (${uploadProgress}%)` : ''}`
-                      : draft.mediaUrl
-                        ? 'Replace uploaded file'
-                        : 'Choose audio, video, or PDF file'}
-                  </span>
-                  {uploadingMedia && uploadProgress !== null && (
-                    <span className="mt-2.5 h-2.5 w-full max-w-[240px] rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-                      <span
-                        className="block h-full bg-[var(--accent)] transition-all duration-200 rounded-full"
-                        style={{ width: `${Math.max(2, uploadProgress)}%` }}
-                      />
-                    </span>
-                  )}
-                  <span className="mt-1.5 text-xs text-slate-500">
-                    {uploadingMedia
-                      ? 'Keep this screen open until it reaches 100%'
-                      : draft.fileName
-                        ? `${draft.fileName}${draft.fileSizeBytes ? ` (${formatBytes(draft.fileSizeBytes)})` : ''}`
-                        : 'Uploads directly to cloud — plays on every Android APK'}
-                  </span>
                   <input
                     type="file"
                     accept="audio/*,video/*,.pdf,.epub,.txt,.mp3,.m4a,.wav,.ogg,.mp4,.m4v,.webm,.mov,.mkv,.3gp,.ogv,.avi"
                     className="hidden"
                     disabled={uploadingMedia}
                     onChange={(e) => {
-                      const picked = e.target.files?.[0];
-                      e.target.value = '';
-                      void handleMediaFileSelected(picked);
+                      const input = e.currentTarget;
+                      const picked = input.files?.[0];
+                      void handleMediaFileSelected(picked).finally(() => {
+                        input.value = '';
+                      });
                     }}
                   />
                 </label>
 
-                {uploadingMedia && (
-                  <div className="flex justify-center">
-                    <button
-                      type="button"
-                      onClick={handleCancelUpload}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-4 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      Cancel upload
-                    </button>
+                {!uploadingMedia && uploadError && (
+                  <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
+                    {extractFriendlyErrorMessage(uploadError)}
                   </div>
                 )}
 

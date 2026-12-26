@@ -4,17 +4,18 @@ import {
   doc,
   getDoc,
   getDocs,
-  serverTimestamp,
-  setDoc,
 } from 'firebase/firestore';
-import { auth, db, ensureFreshAuthToken, isPermissionDeniedError } from './firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { auth, db } from './firebase';
 
-const FAST_CHUNK_BYTES = 64 * 1024; // ~85 KB base64 — fast & smooth progress on mobile 4G/Wi-Fi
+const DEFAULT_CHUNK_BYTES = 128 * 1024; // ~170 KB base64 — safely under 900 KB rule & 1 MiB doc cap
 const MAX_CHUNKS = 200; // Matches firestore.rules mediaFiles.chunkCount <= 200
-const UPLOAD_CONCURRENCY = 3; // Upload 3 chunks at once for ~3x faster transfers
-const CHUNK_TIMEOUT_MS = 18000; // Fail fast & retry instead of freezing silently at 4%
-const CHUNK_MAX_RETRIES = 4;
+const UPLOAD_CONCURRENCY = 2; // 2 parallel HTTP/2 requests — fast and reliable on mobile networks
+const REQUEST_TIMEOUT_MS = 35000; // Per-chunk HTTP timeout with real XHR abort
+const REQUEST_MAX_RETRIES = 3;
 export const MAX_FREE_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB per file
+
+const FIRESTORE_REST_BASE = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
 
 export interface UploadMediaOptions {
   signal?: AbortSignal;
@@ -170,51 +171,6 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string, signal?: AbortSignal): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener('abort', onAbort);
-    };
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(createAbortError());
-    };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error(message));
-    }, timeoutMs);
-
-    if (signal) {
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    promise.then(
-      (val) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(val);
-      },
-      (err) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(err);
-      },
-    );
-  });
-}
-
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -233,53 +189,198 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function writeDocWithRetry(
-  writeFn: () => Promise<void>,
-  label: string,
-  options?: UploadMediaOptions,
+async function getFreshIdToken(forceRefresh = false): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in with your owner account before uploading.');
+  }
+  const token = await user.getIdToken(forceRefresh);
+  if (!token) {
+    throw new Error('Could not verify your sign-in session. Please sign in again.');
+  }
+  return token;
+}
+
+interface HttpError extends Error {
+  status?: number;
+}
+
+function parseFirestoreRestError(status: number, responseText: string): string {
+  try {
+    const json = JSON.parse(responseText) as { error?: { message?: string; status?: string } };
+    const msg = json?.error?.message;
+    if (msg) {
+      if (status === 401 || status === 403 || /permission/i.test(msg)) {
+        return 'Upload permission denied. Please verify your owner email address, sign out once, and sign back in.';
+      }
+      if (status === 429 || /quota/i.test(msg)) {
+        return 'Cloud daily upload quota reached for right now. Please try again later.';
+      }
+      return msg;
+    }
+  } catch {
+    // Fallback below
+  }
+  if (status === 401 || status === 403) {
+    return 'Upload permission denied. Please sign out once and sign back in with your owner account.';
+  }
+  if (status === 429) {
+    return 'Cloud daily upload quota reached for right now. Please try again later.';
+  }
+  if (status >= 500) {
+    return 'Cloud server is temporarily busy. Please try again.';
+  }
+  return `Upload failed (code ${status}). Please try again.`;
+}
+
+function xhrPatchDocument(
+  url: string,
+  bodyJson: string,
+  idToken: string,
+  options?: {
+    signal?: AbortSignal;
+    onUploadProgress?: (fraction: number) => void;
+  },
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (options?.signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+
+    const cleanup = () => {
+      if (options?.signal) {
+        options.signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        xhr.abort();
+      } catch {
+        // Ignore
+      }
+      reject(createAbortError());
+    };
+
+    if (options?.signal) {
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    xhr.open('PATCH', url, true);
+    xhr.timeout = REQUEST_TIMEOUT_MS;
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+
+    if (xhr.upload && options?.onUploadProgress) {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          options.onUploadProgress?.(Math.min(1, Math.max(0, ev.loaded / ev.total)));
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (xhr.status >= 200 && xhr.status < 300) {
+        options?.onUploadProgress?.(1);
+        resolve();
+        return;
+      }
+      const err: HttpError = new Error(parseFirestoreRestError(xhr.status, xhr.responseText));
+      err.status = xhr.status;
+      reject(err);
+    };
+
+    xhr.onerror = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Network error while uploading. Please check your internet connection and try again.'));
+    };
+
+    xhr.ontimeout = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Upload timed out. Please check your internet connection and try again.'));
+    };
+
+    xhr.onabort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(createAbortError());
+    };
+
+    xhr.send(bodyJson);
+  });
+}
+
+function xhrDeleteDocument(url: string, idToken: string): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('DELETE', url, true);
+    xhr.timeout = 10000;
+    xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+    xhr.onload = () => resolve();
+    xhr.onerror = () => resolve();
+    xhr.ontimeout = () => resolve();
+    xhr.send();
+  });
+}
+
+async function patchDocWithRetry(
+  url: string,
+  bodyJson: string,
+  tokenRef: { value: string },
+  options?: {
+    signal?: AbortSignal;
+    onUploadProgress?: (fraction: number) => void;
+  },
 ): Promise<void> {
   let lastErr: unknown;
-  for (let attempt = 0; attempt <= CHUNK_MAX_RETRIES; attempt++) {
+  let refreshedAuth = false;
+
+  for (let attempt = 0; attempt <= REQUEST_MAX_RETRIES; attempt++) {
     throwIfAborted(options?.signal);
     if (attempt > 0) {
-      const backoffMs = Math.min(5000, 700 * Math.pow(1.9, attempt - 1));
-      options?.onStatus?.(`Reconnecting ${label} (${attempt}/${CHUNK_MAX_RETRIES})…`);
-      await sleep(backoffMs, options?.signal);
+      options?.onUploadProgress?.(0);
+      await sleep(Math.min(4000, 700 * Math.pow(1.8, attempt - 1)), options?.signal);
     }
     try {
-      await withTimeout(
-        writeFn(),
-        CHUNK_TIMEOUT_MS,
-        `Connection paused while sending ${label}. Please check your internet signal and try again.`,
-        options?.signal,
-      );
+      await xhrPatchDocument(url, bodyJson, tokenRef.value, options);
       return;
     } catch (err) {
       lastErr = err;
       if ((err as { name?: string })?.name === 'AbortError' || options?.signal?.aborted) {
         throw createAbortError();
       }
-      if (isPermissionDeniedError(err)) {
-        if (attempt < 2) {
-          options?.onStatus?.('Refreshing sign-in session…');
-          await ensureFreshAuthToken(true);
+      const status = (err as HttpError)?.status;
+      if (status === 401 || status === 403) {
+        if (!refreshedAuth) {
+          refreshedAuth = true;
+          tokenRef.value = await getFreshIdToken(true);
           continue;
         }
-        throw new Error(
-          'Upload permission denied. Please verify your owner email address, sign out once, and sign back in.',
-        );
+        throw err;
       }
-      if (attempt >= CHUNK_MAX_RETRIES) {
+      if (status === 400 || status === 404 || status === 429) {
+        throw err;
+      }
+      if (attempt >= REQUEST_MAX_RETRIES) {
         throw err;
       }
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Upload failed. Please try again.');
-}
-
-function formatUploadMb(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /**
@@ -319,9 +420,10 @@ export async function probeMediaDuration(
 }
 
 /**
- * Uploads any audio, video, or PDF file directly to Firestore in small ~128 KB chunks.
- * 100% free on Firebase Starter Tier — NO paid Storage upgrade, NO credit card needed!
- * Includes immediate progress feedback, per-chunk timeouts, retries, token refresh, and cancel support.
+ * Uploads any audio, video, or PDF file directly to Firestore via independent
+ * HTTP REST requests with true byte-level progress (1% -> 100%), real abort
+ * cancellation, and zero SDK write-queue stalls.
+ * 100% free on Firebase Starter Tier — NO paid Storage upgrade needed!
  */
 export async function uploadMediaToFirestore(
   file: File,
@@ -350,23 +452,45 @@ export async function uploadMediaToFirestore(
   }
 
   throwIfAborted(options?.signal);
-  options?.onStatus?.('Preparing upload…');
-  onProgress?.(2);
 
-  await ensureFreshAuthToken(false);
+  let highestPct = 1;
+  const emitProgress = (rawPct: number) => {
+    const clamped = Math.max(1, Math.min(100, Math.round(rawPct)));
+    if (clamped >= highestPct) {
+      highestPct = clamped;
+      onProgress?.(highestPct);
+    }
+  };
+  emitProgress(1);
+
+  const tokenRef = { value: await getFreshIdToken(false) };
   throwIfAborted(options?.signal);
 
   const totalBytes = file.size;
-  // Use small 64 KB chunks for smooth fast feedback while never exceeding MAX_CHUNKS (200)
-  const chunkBytes = Math.max(FAST_CHUNK_BYTES, Math.ceil(totalBytes / MAX_CHUNKS));
+  const chunkBytes = Math.max(DEFAULT_CHUNK_BYTES, Math.ceil(totalBytes / MAX_CHUNKS));
   const chunkCount = Math.max(1, Math.ceil(totalBytes / chunkBytes));
   const mediaId = `mf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const mimeType = inferMimeType(file.name, file.type);
+  const mimeType = inferMimeType(file.name, file.type).slice(0, 120);
   const safeName = (file.name || 'media').slice(0, 180);
-  const writtenChunks: number[] = [];
 
-  let completedChunks = 0;
-  let completedBytes = 0;
+  const chunkFractions = new Array<number>(chunkCount).fill(0);
+  const chunkWeights = new Array<number>(chunkCount).fill(0).map((_, idx) => {
+    const start = idx * chunkBytes;
+    const end = Math.min(totalBytes, start + chunkBytes);
+    return Math.max(1, end - start);
+  });
+  const totalWeight = chunkWeights.reduce((acc, w) => acc + w, 0);
+
+  const updateAggregateProgress = () => {
+    let weightedDone = 0;
+    for (let idx = 0; idx < chunkCount; idx++) {
+      weightedDone += chunkFractions[idx] * chunkWeights[idx];
+    }
+    const pct = 1 + (weightedDone / totalWeight) * 95; // 1% -> 96%
+    emitProgress(pct);
+  };
+
+  const writtenChunks: number[] = [];
   let nextIndex = 0;
   let fatalError: unknown = null;
 
@@ -378,14 +502,6 @@ export async function uploadMediaToFirestore(
     }
     options.signal.addEventListener('abort', forwardAbort, { once: true });
   }
-  const workerOptions: UploadMediaOptions = {
-    signal: localController.signal,
-    onStatus: options?.onStatus,
-  };
-
-  const totalLabel = formatUploadMb(totalBytes);
-  onProgress?.(5);
-  options?.onStatus?.(`Uploading 0 KB / ${totalLabel}…`);
 
   const runWorker = async () => {
     while (true) {
@@ -395,48 +511,42 @@ export async function uploadMediaToFirestore(
 
       const start = i * chunkBytes;
       const end = Math.min(totalBytes, start + chunkBytes);
-      const partBytesLen = end - start;
 
       let sliceBuf: ArrayBuffer;
       try {
-        sliceBuf = await withTimeout(
-          file.slice(start, end).arrayBuffer(),
-          12000,
-          'Could not read the selected file from your device. Please pick it again.',
-          localController.signal,
-        );
-      } catch (readErr) {
-        fatalError = readErr;
+        sliceBuf = await file.slice(start, end).arrayBuffer();
+      } catch {
+        fatalError = new Error('Could not read the selected file from your device. Please pick it again.');
         localController.abort();
         return;
       }
 
       const b64 = uint8ToBase64(new Uint8Array(sliceBuf));
+      const chunkUrl = `${FIRESTORE_REST_BASE}/mediaFiles/${encodeURIComponent(mediaId)}/chunks/${i}`;
+      const chunkBody = JSON.stringify({
+        fields: {
+          index: { integerValue: String(i) },
+          data: { stringValue: b64 },
+        },
+      });
 
       try {
-        await writeDocWithRetry(
-          () =>
-            setDoc(doc(db, 'mediaFiles', mediaId, 'chunks', String(i)), {
-              index: i,
-              data: b64,
-            }),
-          `part ${i + 1}/${chunkCount}`,
-          workerOptions,
-        );
+        await patchDocWithRetry(chunkUrl, chunkBody, tokenRef, {
+          signal: localController.signal,
+          onUploadProgress: (fraction) => {
+            chunkFractions[i] = fraction;
+            updateAggregateProgress();
+          },
+        });
       } catch (writeErr) {
         fatalError = writeErr;
         localController.abort();
         return;
       }
 
+      chunkFractions[i] = 1;
       writtenChunks.push(i);
-      completedChunks += 1;
-      completedBytes = Math.min(totalBytes, completedBytes + partBytesLen);
-      const pct = Math.max(6, Math.min(95, Math.round((completedChunks / chunkCount) * 90) + 5));
-      onProgress?.(pct);
-      options?.onStatus?.(
-        `Uploading ${formatUploadMb(completedBytes)} / ${totalLabel} (${completedChunks}/${chunkCount})…`,
-      );
+      updateAggregateProgress();
     }
   };
 
@@ -449,28 +559,32 @@ export async function uploadMediaToFirestore(
     }
     throwIfAborted(options?.signal);
 
-    options?.onStatus?.('Finishing upload…');
-    onProgress?.(97);
+    emitProgress(97);
 
-    await writeDocWithRetry(
-      () =>
-        setDoc(doc(db, 'mediaFiles', mediaId), {
-          mediaId,
-          fileName: safeName,
-          mimeType,
-          sizeBytes: totalBytes,
-          chunkCount,
-          createdAt: serverTimestamp(),
-        }),
-      'file details',
-      options,
-    );
+    const metaUrl = `${FIRESTORE_REST_BASE}/mediaFiles/${encodeURIComponent(mediaId)}`;
+    const metaBody = JSON.stringify({
+      fields: {
+        mediaId: { stringValue: mediaId },
+        fileName: { stringValue: safeName },
+        mimeType: { stringValue: mimeType },
+        sizeBytes: { integerValue: String(totalBytes) },
+        chunkCount: { integerValue: String(chunkCount) },
+        createdAt: { timestampValue: new Date().toISOString() },
+      },
+    });
+
+    await patchDocWithRetry(metaUrl, metaBody, tokenRef, {
+      signal: options?.signal,
+    });
   } catch (err) {
-    // Best-effort cleanup of partial orphan chunks if cancelled or failed midway
     if (writtenChunks.length > 0) {
+      const cleanupToken = tokenRef.value;
       void Promise.all(
         writtenChunks.map((idx) =>
-          deleteDoc(doc(db, 'mediaFiles', mediaId, 'chunks', String(idx))).catch(() => undefined),
+          xhrDeleteDocument(
+            `${FIRESTORE_REST_BASE}/mediaFiles/${encodeURIComponent(mediaId)}/chunks/${idx}`,
+            cleanupToken,
+          ),
         ),
       );
     }
@@ -481,10 +595,9 @@ export async function uploadMediaToFirestore(
     }
   }
 
-  // Cache the original File blob locally immediately so preview/replay is instantaneous with 0 reads
+  // Cache the original File blob locally immediately so preview/replay is instantaneous
   await putCachedBlob(mediaId, file.slice(0, file.size, mimeType));
-  onProgress?.(100);
-  options?.onStatus?.('Upload complete!');
+  emitProgress(100);
 
   const url = `firestore://${mediaId}`;
   return {

@@ -238,7 +238,9 @@ export function SessionPlayerModal({
 
   const canNativePiP =
     typeof document !== 'undefined' &&
-    Boolean((document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled);
+    (Boolean((document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled) ||
+      (typeof HTMLVideoElement !== 'undefined' &&
+        'webkitSetPresentationMode' in HTMLVideoElement.prototype));
 
   useEffect(() => {
     setIsPlaying(false);
@@ -315,11 +317,23 @@ export function SessionPlayerModal({
       };
       if (doc.pictureInPictureElement === videoEl) {
         await doc.exitPictureInPicture?.();
-      } else if ('requestPictureInPicture' in videoEl) {
+      } else if (typeof videoEl.requestPictureInPicture === 'function') {
         await videoEl.requestPictureInPicture();
+      } else {
+        const safariVideo = videoEl as HTMLVideoElement & {
+          webkitPresentationMode?: string;
+          webkitSetPresentationMode?: (mode: string) => void;
+        };
+        if (typeof safariVideo.webkitSetPresentationMode === 'function') {
+          safariVideo.webkitSetPresentationMode(
+            safariVideo.webkitPresentationMode === 'picture-in-picture'
+              ? 'inline'
+              : 'picture-in-picture',
+          );
+        }
       }
     } catch {
-      // Ignore unsupported browser PiP errors
+      // Ignore browser-blocked PiP requests when gesture is required
     }
   }, [isVideo]);
 
@@ -329,13 +343,51 @@ export function SessionPlayerModal({
   useEffect(() => {
     const el = mediaRef.current;
     if (!isVideo || !(el instanceof HTMLVideoElement)) return;
+    // Hint Chrome / Android Chrome to allow automatic system PiP when leaving the app
+    try {
+      (el as HTMLVideoElement & { autoPictureInPicture?: boolean }).autoPictureInPicture = true;
+    } catch {
+      // Ignore unsupported browsers
+    }
     const onEnter = () => setIsNativePiP(true);
     const onLeave = () => setIsNativePiP(false);
     el.addEventListener('enterpictureinpicture', onEnter);
     el.addEventListener('leavepictureinpicture', onLeave);
+
+    // Best-effort automatic OS Picture-in-Picture when user leaves the app while video is playing
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && !el.paused && !document.pictureInPictureElement) {
+        if (typeof el.requestPictureInPicture === 'function') {
+          void el.requestPictureInPicture().catch(() => undefined);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    // Register Chromium automatic enterpictureinpicture MediaSession handler (triggers when pressing Home/switching apps)
+    try {
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.setActionHandler('enterpictureinpicture' as MediaSessionAction, () => {
+          if (typeof el.requestPictureInPicture === 'function' && !document.pictureInPictureElement) {
+            void el.requestPictureInPicture().catch(() => undefined);
+          }
+        });
+      }
+    } catch {
+      // Unsupported MediaSession action
+    }
+
     return () => {
       el.removeEventListener('enterpictureinpicture', onEnter);
       el.removeEventListener('leavepictureinpicture', onLeave);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      try {
+        if ('mediaSession' in navigator) {
+          navigator.mediaSession.setActionHandler('enterpictureinpicture' as MediaSessionAction, null);
+        }
+      } catch {
+        // Ignore
+      }
     };
   }, [isVideo, resolvedMediaUrl]);
 

@@ -312,7 +312,9 @@ export function FloatingPiPFrame({
       onPointerCancel={handlePointerUp}
       role="region"
       aria-label={`Floating player: ${title}`}
-      className="fixed z-[60] rounded-2xl overflow-hidden shadow-[0_18px_48px_rgba(0,0,0,0.45)] ring-2 ring-white/25 bg-slate-950 touch-none select-none cursor-grab active:cursor-grabbing"
+      className={`fixed z-[60] rounded-2xl overflow-hidden shadow-[0_18px_48px_rgba(0,0,0,0.45)] ring-2 ring-white/25 touch-none select-none cursor-grab active:cursor-grabbing ${
+        isVideo ? 'bg-transparent' : 'bg-slate-950'
+      }`}
     >
       {/* Content slot (audio cover art / visual backdrop; video itself sits cleanly behind at matching coordinates) */}
       {children}

@@ -120,6 +120,7 @@ import { PrayerAndJournalView } from './components/PrayerAndJournalView';
 import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { CreatorSection } from './components/CreatorSection';
+import { InAppBrowserHost } from './components/InAppBrowserModal';
 import { BibleView } from './components/BibleView';
 import { ChatView } from './components/ChatView';
 import { SacredAmbientLayer } from './components/SacredAmbientLayer';
@@ -2189,6 +2190,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <RighteousLivingApp />
+      <InAppBrowserHost />
     </ErrorBoundary>
   );
 }

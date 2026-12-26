@@ -145,9 +145,13 @@
   body {
     @apply bg-[#f6f8fc] dark:bg-[#0f1217] text-[#1f1f1f] dark:text-[#e6eaf2] antialiased transition-colors duration-300;
     background-image:
-      radial-gradient(960px 440px at 50% -140px, var(--accent-soft), transparent 72%),
-      radial-gradient(640px 320px at 88% 8%, var(--accent-ring), transparent 78%);
+      radial-gradient(900px 460px at 8% -10%, rgba(239, 68, 68, 0.11), transparent 62%),
+      radial-gradient(920px 480px at 92% -6%, rgba(59, 130, 246, 0.14), transparent 64%),
+      radial-gradient(760px 420px at 50% 6%, rgba(245, 158, 11, 0.10), transparent 66%),
+      radial-gradient(780px 460px at 14% 88%, rgba(16, 185, 129, 0.10), transparent 65%),
+      radial-gradient(780px 460px at 88% 90%, rgba(168, 85, 247, 0.11), transparent 65%);
     background-repeat: no-repeat;
+    background-attachment: fixed;
   }
 
   button, a, input, select, textarea {
@@ -785,9 +789,13 @@ input[type="range"].md-slider::-moz-range-thumb {
 .sacred-header-glow {
   background: linear-gradient(
     90deg,
-    transparent 0%,
-    color-mix(in srgb, var(--accent) 55%, #f5d88c 45%) 50%,
-    transparent 100%
+    #ef4444 0%,
+    #f97316 18%,
+    #eab308 34%,
+    #10b981 52%,
+    #0ea5e9 70%,
+    #8b5cf6 86%,
+    #ec4899 100%
   );
   transform-origin: center;
   animation: sacred-line-glow 7s ease-in-out infinite;
@@ -805,4 +813,116 @@ input[type="range"].md-slider::-moz-range-thumb {
   display: none;
 }
 
+/* ============================================================
+   Vibrant Primary, Secondary & Rainbow Gradient Text Utilities
+   High-contrast in both Light & Dark modes.
+   ============================================================ */
+@keyframes rl-halo-spin-kf {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
 
+.rl-halo-spin {
+  animation: rl-halo-spin-kf 10s linear infinite;
+}
+
+.rl-gradient-brand {
+  background-image: linear-gradient(
+    95deg,
+    #dc2626 0%,
+    #ea580c 22%,
+    #059669 48%,
+    #2563eb 74%,
+    #7c3aed 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.dark .rl-gradient-brand {
+  background-image: linear-gradient(
+    95deg,
+    #fb7185 0%,
+    #fbbf24 24%,
+    #34d399 48%,
+    #38bdf8 74%,
+    #c084fc 100%
+  );
+}
+
+.rl-gradient-warm {
+  background-image: linear-gradient(
+    95deg,
+    #e11d48 0%,
+    #ea580c 46%,
+    #d97706 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.dark .rl-gradient-warm {
+  background-image: linear-gradient(
+    95deg,
+    #fb7185 0%,
+    #fb923c 48%,
+    #fde047 100%
+  );
+}
+
+.rl-gradient-cool {
+  background-image: linear-gradient(
+    95deg,
+    #0d9488 0%,
+    #0284c7 46%,
+    #7c3aed 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.dark .rl-gradient-cool {
+  background-image: linear-gradient(
+    95deg,
+    #2dd4bf 0%,
+    #38bdf8 48%,
+    #a78bfa 100%
+  );
+}
+
+.rl-gradient-rainbow {
+  background-image: linear-gradient(
+    90deg,
+    #ef4444 0%,
+    #f97316 18%,
+    #ca8a04 34%,
+    #16a34a 52%,
+    #0284c7 70%,
+    #7c3aed 86%,
+    #db2777 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.dark .rl-gradient-rainbow {
+  background-image: linear-gradient(
+    90deg,
+    #fb7185 0%,
+    #fb923c 18%,
+    #fde047 34%,
+    #4ade80 52%,
+    #38bdf8 70%,
+    #c084fc 86%,
+    #f472b6 100%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rl-halo-spin {
+    animation: none;
+  }
+}
+.reduce-motion .rl-halo-spin {
+  animation: none;
+}

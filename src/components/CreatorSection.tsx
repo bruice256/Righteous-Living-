@@ -68,17 +68,17 @@ export function CreatorSection() {
         {/* Right: Identity, Affirmation & Core Priorities */}
         <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
           <div>
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Host & Vision · {CREATOR_PROFILE.handle}
+            <p className="text-xs font-semibold rl-gradient-cool inline-block">
+              Host &amp; Vision · {CREATOR_PROFILE.handle}
             </p>
-            <h2 className="mt-2 font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#1f1f1f] dark:text-white text-balance">
+            <h2 className="mt-2 font-display text-2xl sm:text-3xl font-extrabold tracking-tight rl-gradient-brand text-balance">
               {CREATOR_PROFILE.name}
             </h2>
-            <p className="mt-3 font-reading-serif text-lg sm:text-xl italic leading-relaxed text-[var(--accent)]">
+            <p className="mt-3 font-reading-serif text-lg sm:text-xl italic leading-relaxed rl-gradient-warm font-medium">
               &ldquo;{CREATOR_PROFILE.affirmation}&rdquo;
             </p>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-              <span className="font-semibold text-[#1f1f1f] dark:text-white">
+              <span className="font-bold rl-gradient-rainbow">
                 {CREATOR_PROFILE.motivation}
               </span>
               <span aria-hidden="true"> · </span>
@@ -87,22 +87,34 @@ export function CreatorSection() {
           </div>
 
           <div className="border-t border-slate-100 dark:border-slate-800 pt-5 space-y-3.5">
-            <h3 className="font-display text-sm font-semibold text-[#1f1f1f] dark:text-white">
+            <h3 className="font-display text-sm font-bold rl-gradient-cool inline-block">
               What I Prioritize
             </h3>
             <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5">
-              {CREATOR_PROFILE.priorities.map((priority) => (
-                <li
-                  key={priority}
-                  className="flex items-start gap-2.5 text-sm leading-snug text-slate-700 dark:text-slate-300"
-                >
-                  <Check
-                    className="h-4 w-4 shrink-0 mt-0.5 text-[var(--accent)]"
-                    aria-hidden="true"
-                  />
-                  <span>{priority}</span>
-                </li>
-              ))}
+              {CREATOR_PROFILE.priorities.map((priority, idx) => {
+                const colors = [
+                  'text-rose-500 dark:text-rose-400',
+                  'text-orange-500 dark:text-orange-400',
+                  'text-amber-500 dark:text-amber-400',
+                  'text-emerald-500 dark:text-emerald-400',
+                  'text-teal-500 dark:text-teal-400',
+                  'text-blue-500 dark:text-blue-400',
+                  'text-purple-500 dark:text-purple-400',
+                ];
+                const colorClass = colors[idx % colors.length];
+                return (
+                  <li
+                    key={priority}
+                    className="flex items-start gap-2.5 text-sm leading-snug text-slate-700 dark:text-slate-200"
+                  >
+                    <Check
+                      className={`h-4 w-4 shrink-0 mt-0.5 ${colorClass}`}
+                      aria-hidden="true"
+                    />
+                    <span>{priority}</span>
+                  </li>
+                );
+              })}
             </ul>
             <p className="pt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               And many more steps rooted in walking closely with Jesus Christ, loving well, and living purposefully every day.

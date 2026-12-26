@@ -120,6 +120,7 @@ import { BibleView } from './components/BibleView';
 import { ChatView } from './components/ChatView';
 import { SacredAmbientLayer } from './components/SacredAmbientLayer';
 import { ScriptureText } from './components/ScriptureText';
+import { StartupSplash, RighteousLivingLogoMark } from './components/StartupSplash';
 import type { BibleRefTarget } from './lib/bibleRefParser';
 
 const PREFS_LOCAL_KEY = 'selah_user_prefs_v1';
@@ -193,6 +194,7 @@ function RighteousLivingApp() {
   const [authError, setAuthError] = useState('');
 
   const [activeView, setActiveView] = useState<AppView>('today');
+  const [showSplash, setShowSplash] = useState(true);
   const [bibleJumpTarget, setBibleJumpTarget] = useState<(BibleRefTarget & { token: number }) | null>(null);
   const [prefs, setPrefs] = useState<UserPreferences>(loadLocalPrefs);
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
@@ -988,39 +990,46 @@ function RighteousLivingApp() {
     setActiveSession(visibleItems[nextIdx]);
   };
 
-  const navItems: { id: AppView; label: string; Icon: typeof Home }[] = [
-    { id: 'today', label: 'Today', Icon: Home },
-    { id: 'bible', label: 'Bible', Icon: BookText },
-    { id: 'library', label: 'Library', Icon: BookOpen },
-    { id: 'prayer', label: 'Prayer', Icon: Heart },
-    { id: 'downloads', label: 'Saved', Icon: HardDriveDownload },
-    { id: 'studio', label: 'Studio', Icon: Upload },
+  const navItems: { id: AppView; label: string; Icon: typeof Home; colorClass: string; activeBg: string }[] = [
+    { id: 'today', label: 'Today', Icon: Home, colorClass: 'text-amber-600 dark:text-amber-400', activeBg: 'bg-gradient-to-r from-amber-500 to-orange-500' },
+    { id: 'bible', label: 'Bible', Icon: BookText, colorClass: 'text-blue-600 dark:text-blue-400', activeBg: 'bg-gradient-to-r from-blue-500 to-indigo-500' },
+    { id: 'library', label: 'Library', Icon: BookOpen, colorClass: 'text-emerald-600 dark:text-emerald-400', activeBg: 'bg-gradient-to-r from-emerald-500 to-teal-500' },
+    { id: 'prayer', label: 'Prayer', Icon: Heart, colorClass: 'text-rose-600 dark:text-rose-400', activeBg: 'bg-gradient-to-r from-rose-500 to-pink-500' },
+    { id: 'downloads', label: 'Saved', Icon: HardDriveDownload, colorClass: 'text-cyan-600 dark:text-cyan-400', activeBg: 'bg-gradient-to-r from-cyan-500 to-sky-500' },
+    { id: 'studio', label: 'Studio', Icon: Upload, colorClass: 'text-purple-600 dark:text-purple-400', activeBg: 'bg-gradient-to-r from-violet-500 to-fuchsia-500' },
   ];
+
+  const handleSplashFinish = useCallback(() => setShowSplash(false), []);
 
   return (
     <div className="min-h-screen flex flex-col bg-transparent text-[#1f1f1f] dark:text-[#e6eaf2] relative">
+      {/* Radiant startup splash displaying logo, developer portrait & exact credit */}
+      <StartupSplash
+        appName={displayAppName}
+        visible={showSplash}
+        onFinish={handleSplashFinish}
+      />
       {/* Ultra-calm, reverent Christian ambient animation layer (respects Animations toggle & reduced motion) */}
       <SacredAmbientLayer enabled={prefs.animationsEnabled} />
       {/* Desktop & Mobile Top Navigation Bar (Strict 3-zone Top Bar Contract) */}
       <header className="sticky top-0 z-30 h-14 md:h-16 bg-white/88 dark:bg-[#14171d]/88 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
-        {prefs.animationsEnabled && (
-          <div
-            aria-hidden="true"
-            className="sacred-header-glow pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px]"
-          />
-        )}
+        <div
+          aria-hidden="true"
+          className="sacred-header-glow pointer-events-none absolute inset-x-0 bottom-0 h-[2.5px]"
+        />
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line brand wordmark */}
+          {/* Zone 1: Single-line brand wordmark with radiant emblem */}
           <button
             onClick={() => setActiveView('today')}
-            className="font-display text-lg font-bold tracking-tight text-[#1f1f1f] dark:text-white whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 font-display text-lg font-extrabold tracking-tight whitespace-nowrap shrink-0"
           >
-            {displayAppName}
+            <RighteousLivingLogoMark className="h-7 w-7 shrink-0" />
+            <span className="rl-gradient-brand">{displayAppName}</span>
           </button>
 
-          {/* Zone 2: 5 concise single-line nav links (desktop) */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
-            {navItems.map(({ id, label }) => {
+          {/* Zone 2: Concise single-line nav links (desktop) */}
+          <nav className="hidden md:flex items-center gap-6 text-sm font-semibold">
+            {navItems.map(({ id, label, colorClass, activeBg }) => {
               const active = activeView === id;
               return (
                 <button
@@ -1028,15 +1037,15 @@ function RighteousLivingApp() {
                   onClick={() => setActiveView(id)}
                   className={`relative py-1 transition-colors whitespace-nowrap shrink-0 ${
                     active
-                      ? 'text-[var(--accent)] font-semibold'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-[#1f1f1f] dark:hover:text-white'
+                      ? `${colorClass} font-bold`
+                      : 'text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-sky-300'
                   }`}
                 >
                   {label}
                   {active && (
                     <motion.span
                       layoutId="nav-underline"
-                      className="absolute left-0 right-0 -bottom-[19px] h-[2.5px] rounded-full bg-[var(--accent)]"
+                      className={`absolute left-0 right-0 -bottom-[19px] h-[3px] rounded-full ${activeBg}`}
                     />
                   )}
                 </button>
@@ -1049,10 +1058,10 @@ function RighteousLivingApp() {
             <PWAInstallButton appName={displayAppName} compact />
             <button
               onClick={() => setActiveView('chat')}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 ${
                 activeView === 'chat'
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
-                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white shadow-sm'
+                  : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50'
               }`}
               aria-label="Fellowship Chat"
             >
@@ -1061,10 +1070,10 @@ function RighteousLivingApp() {
             </button>
             <button
               onClick={() => setActiveView('settings')}
-              className={`rounded-full px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-full px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 ${
                 activeView === 'settings'
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
-                  : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  ? 'bg-gradient-to-r from-fuchsia-500 to-orange-500 text-white shadow-sm'
+                  : 'bg-fuchsia-50 dark:bg-fuchsia-950/50 text-fuchsia-700 dark:text-fuchsia-300 hover:bg-fuchsia-100 dark:hover:bg-fuchsia-900/50'
               }`}
             >
               Settings
@@ -1139,11 +1148,11 @@ function RighteousLivingApp() {
               <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
                 <div className="lg:col-span-6 rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-6 sm:p-8 lg:p-10 flex flex-col justify-between">
                   <div>
-                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <p className="text-xs font-semibold rl-gradient-warm inline-block">
                       {getGreeting()} · {formatDisplayDate(selectedDateIso)} · {CREATOR_PROFILE.motivation}
                       {usingOfflineFallback ? ' · Offline template library' : ''}
                     </p>
-                    <h1 className="mt-3 font-display text-3xl sm:text-4xl font-semibold tracking-tight leading-[1.15] text-balance">
+                    <h1 className="mt-3 font-display text-3xl sm:text-4xl font-extrabold tracking-tight leading-[1.15] text-balance rl-gradient-brand">
                       {featuredSession ? featuredSession.title : appSettings.tagline || 'Daily guided audio, scripture & stillness'}
                     </h1>
                     <p className="mt-3 text-sm sm:text-base leading-relaxed text-slate-600 dark:text-slate-300 max-w-xl">
@@ -1265,6 +1274,8 @@ function RighteousLivingApp() {
                     label: 'Morning Stillness',
                     sub: 'Guided meditation',
                     Icon: Sunrise,
+                    iconBg: 'bg-gradient-to-br from-amber-500 to-orange-500 text-white',
+                    titleClass: 'text-amber-700 dark:text-amber-300',
                     onClick: () => {
                       const target = visibleItems.find((i) => i.category === 'meditation') || visibleItems[0];
                       if (target) openSession(target);
@@ -1275,31 +1286,37 @@ function RighteousLivingApp() {
                     label: 'Daily Prayer',
                     sub: 'Upload template',
                     Icon: Sun,
+                    iconBg: 'bg-gradient-to-br from-rose-500 to-pink-500 text-white',
+                    titleClass: 'text-rose-700 dark:text-rose-300',
                     onClick: () => setActiveView('prayer'),
                   },
                   {
                     label: 'Daily Examen',
                     sub: 'Upload template',
                     Icon: Sunset,
+                    iconBg: 'bg-gradient-to-br from-violet-500 to-indigo-600 text-white',
+                    titleClass: 'text-violet-700 dark:text-violet-300',
                     onClick: () => setActiveView('prayer'),
                   },
                   {
                     label: 'Quotes & Notes',
                     sub: `${savedQuotes.length} quotes · ${journalEntries.length} notes`,
                     Icon: Quote,
+                    iconBg: 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white',
+                    titleClass: 'text-emerald-700 dark:text-emerald-300',
                     onClick: () => setActiveView('prayer'),
                   },
-                ].map(({ label, sub, Icon, onClick }) => (
+                ].map(({ label, sub, Icon, iconBg, titleClass, onClick }) => (
                   <button
                     key={label}
                     onClick={onClick}
                     className="text-left rounded-2xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-4 hover:border-[var(--accent)]/60 transition-colors flex items-start gap-3"
                   >
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] shrink-0">
+                    <span className={`flex h-9 w-9 items-center justify-center rounded-xl shadow-sm shrink-0 ${iconBg}`}>
                       <Icon className="h-4 w-4" />
                     </span>
                     <span className="min-w-0">
-                      <span className="block font-display text-sm font-semibold truncate">{label}</span>
+                      <span className={`block font-display text-sm font-bold truncate ${titleClass}`}>{label}</span>
                       <span className="block text-xs text-slate-500 dark:text-slate-400 truncate">{sub}</span>
                     </span>
                   </button>
@@ -1309,17 +1326,17 @@ function RighteousLivingApp() {
               {/* Calm Daily Stats Strip */}
               <section className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
                 {[
-                  { label: 'Sessions Available', value: visibleItems.length },
-                  { label: 'Completed', value: prefs.completedCount || 0 },
-                  { label: 'Day Streak', value: prefs.streakCount || 0 },
-                  { label: 'Saved Offline', value: offlineRecords.length },
+                  { label: 'Sessions Available', value: visibleItems.length, numClass: 'text-blue-600 dark:text-blue-400', labelClass: 'text-blue-700/80 dark:text-blue-300/80' },
+                  { label: 'Completed', value: prefs.completedCount || 0, numClass: 'text-emerald-600 dark:text-emerald-400', labelClass: 'text-emerald-700/80 dark:text-emerald-300/80' },
+                  { label: 'Day Streak', value: prefs.streakCount || 0, numClass: 'text-orange-600 dark:text-orange-400', labelClass: 'text-orange-700/80 dark:text-orange-300/80' },
+                  { label: 'Saved Offline', value: offlineRecords.length, numClass: 'text-purple-600 dark:text-purple-400', labelClass: 'text-purple-700/80 dark:text-purple-300/80' },
                 ].map((stat) => (
                   <div
                     key={stat.label}
                     className="rounded-2xl bg-white dark:bg-[#1a1d24] border border-slate-200/70 dark:border-slate-800/70 px-5 py-4"
                   >
-                    <p className="text-2xl font-display font-semibold tabular-nums">{stat.value}</p>
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{stat.label}</p>
+                    <p className={`text-2xl font-display font-extrabold tabular-nums ${stat.numClass}`}>{stat.value}</p>
+                    <p className={`mt-0.5 text-xs font-medium ${stat.labelClass}`}>{stat.label}</p>
                   </div>
                 ))}
               </section>
@@ -1328,10 +1345,10 @@ function RighteousLivingApp() {
               <section className="space-y-4">
                 <div className="flex items-end justify-between gap-4">
                   <div>
-                    <h2 className="font-display text-xl sm:text-2xl font-semibold tracking-tight">
+                    <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight rl-gradient-rainbow inline-block">
                       Daily Content Channels
                     </h2>
-                    <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+                    <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-300">
                       Every format ready to upload, align with text, play, and download.
                     </p>
                   </div>
@@ -1373,15 +1390,30 @@ function RighteousLivingApp() {
                           </div>
                         </div>
                         <div className="p-4">
-                          <h3 className="font-display text-sm font-semibold flex items-center gap-2">
+                          <h3 className="font-display text-sm font-bold flex items-center gap-2">
                             <span
-                              className="h-2 w-2 rounded-full shrink-0"
+                              className="h-2.5 w-2.5 rounded-full shrink-0"
                               style={{ backgroundColor: cat.accentHex }}
                               aria-hidden="true"
                             />
-                            <span className="truncate">{cat.label}</span>
+                            <span
+                              className={`truncate ${
+                                ({
+                                  meditation: 'text-blue-600 dark:text-sky-400',
+                                  devotion: 'text-emerald-600 dark:text-emerald-400',
+                                  prayer: 'text-purple-600 dark:text-purple-400',
+                                  bible: 'text-indigo-600 dark:text-indigo-400',
+                                  bible_story: 'text-amber-600 dark:text-amber-400',
+                                  song: 'text-rose-600 dark:text-rose-400',
+                                  video: 'text-teal-600 dark:text-teal-400',
+                                  resource: 'text-cyan-700 dark:text-cyan-400',
+                                } as Record<string, string>)[cat.id] || 'text-[var(--accent)]'
+                              }`}
+                            >
+                              {cat.label}
+                            </span>
                           </h3>
-                          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
                             {cat.description}
                           </p>
                         </div>
@@ -2032,19 +2064,23 @@ function RighteousLivingApp() {
 
       {/* Mobile Fixed Bottom Navigation Bar (respects thumb zone & <= 15% sticky cap) */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-15 bg-white/92 dark:bg-[#14171d]/92 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800/80 pb-safe">
+        <div
+          aria-hidden="true"
+          className="sacred-header-glow pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+        />
         <div className="grid grid-cols-6 h-full items-center">
-          {navItems.map(({ id, label, Icon }) => {
+          {navItems.map(({ id, label, Icon, colorClass }) => {
             const active = activeView === id;
             return (
               <button
                 key={id}
                 onClick={() => setActiveView(id)}
                 className={`flex flex-col items-center justify-center h-full transition-colors ${
-                  active ? 'text-[var(--accent)]' : 'text-slate-500 dark:text-slate-400'
+                  active ? `${colorClass} scale-105` : `${colorClass} opacity-65`
                 }`}
               >
                 <Icon className="h-5 w-5" />
-                <span className="text-[10px] font-medium mt-0.5">{label}</span>
+                <span className={`text-[10px] mt-0.5 ${active ? 'font-bold' : 'font-medium'}`}>{label}</span>
               </button>
             );
           })}
@@ -2101,7 +2137,9 @@ function RighteousLivingApp() {
       {/* Subtle clean footer (desktop) */}
       <footer className="hidden md:block border-t border-slate-200/70 dark:border-slate-800/70 py-6">
         <div className="max-w-7xl mx-auto px-8 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-          <span>{displayAppName} · {CREATOR_PROFILE.name} · {CREATOR_PROFILE.handle} · {CREATOR_PROFILE.motivation}</span>
+          <span className="font-semibold rl-gradient-rainbow">
+            {displayAppName} · Developed by TALENT BRUICE, MYSTERY NKORE · a.k.a the Extra Ordinary Untold · {CREATOR_PROFILE.motivation}
+          </span>
           <div className="flex items-center gap-5">
             <a
               href={`/api/export-android-kit?appName=${encodeURIComponent(displayAppName)}&packageId=com.selah.dailyprayer`}

@@ -22,7 +22,6 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  AmbientPreset,
   AppSettings,
   BroadcastMessage,
   BroadcastTag,
@@ -33,7 +32,6 @@ import type {
   TranscriptCue,
 } from '../types';
 import {
-  AMBIENT_PRESETS,
   CATEGORY_MAP,
   COLOR_THEMES,
   CREATOR_PROFILE,
@@ -986,23 +984,6 @@ export function OwnerStudioView({
                     placeholder="Overview shown on session card and player"
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
                   />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                    Default Ambient Background
-                  </label>
-                  <select
-                    value={draft.ambientPreset || 'none'}
-                    onChange={(e) => setDraft((prev) => ({ ...prev, ambientPreset: e.target.value as AmbientPreset }))}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
-                  >
-                    {AMBIENT_PRESETS.map((p) => (
-                      <option key={p.id} value={p.id} className="bg-white dark:bg-[#1a1d24]">
-                        {p.label} — {p.description}
-                      </option>
-                    ))}
-                  </select>
                 </div>
 
                 <div className="space-y-3 pt-1">

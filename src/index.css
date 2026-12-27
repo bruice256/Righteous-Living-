@@ -125,7 +125,8 @@
 
 @layer base {
   html {
-    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --app-ui-font: 'DM Sans', system-ui, -apple-system, sans-serif;
+    font-family: var(--app-ui-font);
     scroll-behavior: smooth;
     -webkit-tap-highlight-color: transparent;
     max-width: 100%;
@@ -133,7 +134,7 @@
   }
 
   h1, h2, h3, .font-display {
-    font-family: 'Plus Jakarta Sans', 'DM Sans', system-ui, sans-serif;
+    font-family: var(--app-ui-font);
   }
 
   .font-reading-serif {

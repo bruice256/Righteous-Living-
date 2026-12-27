@@ -51,6 +51,13 @@ import {
   Clock,
   MessageCircle,
   Bell,
+  FolderOpen,
+  Mic,
+  Bot,
+  Spade,
+  Volume2,
+  Infinity as InfinityIcon,
+  Globe,
 } from 'lucide-react';
 import { deleteObject, ref as storageRef } from 'firebase/storage';
 import {
@@ -120,8 +127,7 @@ import { PrayerAndJournalView } from './components/PrayerAndJournalView';
 import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { CreatorSection } from './components/CreatorSection';
-import { InAppBrowserHost } from './components/InAppBrowserModal';
-import { WordDictionaryHost } from './components/WordDictionaryHost';
+import { InAppBrowserHost, openInAppBrowser } from './components/InAppBrowserModal';
 import { BibleView } from './components/BibleView';
 import { ChatView } from './components/ChatView';
 import { SacredAmbientLayer } from './components/SacredAmbientLayer';
@@ -130,6 +136,14 @@ import { StartupSplash } from './components/StartupSplash';
 import type { BibleRefTarget } from './lib/bibleRefParser';
 import { checkAndFireDailyReminder, showDailyNotification } from './lib/dailyReminder';
 import { BroadcastsModal, getBroadcastTimeMs } from './components/BroadcastsModal';
+import { FileExplorerModal } from './components/FileExplorerModal';
+import { AudioTranscriberModal } from './components/AudioTranscriberModal';
+import { AiChatbotModal } from './components/AiChatbotModal';
+import { MatatuGameModal } from './components/MatatuGameModal';
+import { TextToSpeechModal } from './components/TextToSpeechModal';
+import { FreeUploadGuideModal } from './components/FreeUploadGuideModal';
+import { applyUiFont } from './lib/fonts';
+import { tr } from './lib/i18n';
 
 const PREFS_LOCAL_KEY = 'selah_user_prefs_v1';
 const LOCAL_JOURNAL_KEY = 'selah_local_journal_v1';
@@ -242,6 +256,12 @@ function RighteousLivingApp() {
   const [toastMsg, setToastMsg] = useState('');
   const [broadcasts, setBroadcasts] = useState<BroadcastMessage[]>([]);
   const [broadcastsOpen, setBroadcastsOpen] = useState(false);
+  const [explorerOpen, setExplorerOpen] = useState(false);
+  const [transcriberOpen, setTranscriberOpen] = useState(false);
+  const [chatbotOpen, setChatbotOpen] = useState(false);
+  const [matatuOpen, setMatatuOpen] = useState(false);
+  const [ttsOpen, setTtsOpen] = useState(false);
+  const [freeHostOpen, setFreeHostOpen] = useState(false);
   const [studioInitialTab, setStudioInitialTab] = useState<'library' | 'editor' | 'branding' | 'updates' | undefined>(undefined);
   const [lastReadBroadcastMs, setLastReadBroadcastMs] = useState<number>(() => {
     try {
@@ -272,6 +292,38 @@ function RighteousLivingApp() {
   useEffect(() => {
     void testConnection();
   }, []);
+
+  // Apply selected UI font (20 curated styles) to interface only
+  useEffect(() => {
+    applyUiFont(prefs.uiFont);
+  }, [prefs.uiFont]);
+
+  // Optional Screen Wake Lock when enabled in Settings
+  useEffect(() => {
+    if (!prefs.keepScreenAwake || !('wakeLock' in navigator)) return;
+    let sentinel: { release: () => Promise<void> } | null = null;
+    let active = true;
+    const acquire = async () => {
+      try {
+        const wl = navigator as unknown as { wakeLock: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> } };
+        if (active && document.visibilityState === 'visible') {
+          sentinel = await wl.wakeLock.request('screen');
+        }
+      } catch {
+        // ignore unsupported or denied wake lock
+      }
+    };
+    void acquire();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void acquire();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVis);
+      void sentinel?.release().catch(() => {});
+    };
+  }, [prefs.keepScreenAwake]);
 
   // Daily encouraging Righteous Living reminder notification scheduler (zero-cost, device-local)
   useEffect(() => {
@@ -1222,9 +1274,39 @@ function RighteousLivingApp() {
   );
 
   const bookmarkedItems = useMemo(() => {
-    const ids = new Set(Object.keys(bookmarks));
-    return visibleItems.filter((item) => ids.has(item.id));
-  }, [bookmarks, visibleItems]);
+    const map = new Map<string, ContentItem>();
+    for (const item of contentItems) map.set(item.id, item);
+    for (const rec of offlineRecords) {
+      if (!map.has(rec.item.id)) map.set(rec.item.id, rec.item);
+    }
+    return Object.entries(bookmarks).map(([id, bm]): { item: ContentItem; isFallback: boolean } => {
+      const found = map.get(id) || map.get(bm.contentId);
+      if (found) return { item: found, isFallback: false };
+      const safeCat = normalizeContentCategory((bm.category || 'resource') as ContentCategory);
+      const dateStr =
+        typeof bm.createdAt === 'string' && bm.createdAt.length >= 10
+          ? bm.createdAt.slice(0, 10)
+          : getTodayIsoDate();
+      return {
+        item: {
+          id: bm.contentId || id,
+          title: bm.title || 'Saved Session',
+          subtitle: '',
+          category: safeCat,
+          mediaType: 'audio',
+          mediaUrl: '',
+          coverImageUrl: '',
+          durationSec: 0,
+          publishDate: dateStr,
+          published: true,
+          fileSizeBytes: 0,
+          ambientPreset: 'none',
+          createdBy: '',
+        },
+        isFallback: true,
+      };
+    });
+  }, [bookmarks, contentItems, offlineRecords]);
 
   const openSession = (item: ContentItem) => {
     setActiveSession(item);
@@ -1239,13 +1321,15 @@ function RighteousLivingApp() {
     setActiveSession(visibleItems[nextIdx]);
   };
 
+  const uiLang = prefs.uiLanguage || 'en';
+
   const navItems: { id: AppView; label: string; Icon: typeof Home; colorClass: string; activeBg: string }[] = [
-    { id: 'today', label: 'Today', Icon: Home, colorClass: 'text-amber-600 dark:text-amber-400', activeBg: 'bg-gradient-to-r from-amber-500 to-orange-500' },
-    { id: 'bible', label: 'Bible', Icon: BookText, colorClass: 'text-blue-600 dark:text-blue-400', activeBg: 'bg-gradient-to-r from-blue-500 to-indigo-500' },
-    { id: 'library', label: 'Library', Icon: BookOpen, colorClass: 'text-emerald-600 dark:text-emerald-400', activeBg: 'bg-gradient-to-r from-emerald-500 to-teal-500' },
-    { id: 'prayer', label: 'Prayer', Icon: Heart, colorClass: 'text-rose-600 dark:text-rose-400', activeBg: 'bg-gradient-to-r from-rose-500 to-pink-500' },
-    { id: 'downloads', label: 'Saved', Icon: HardDriveDownload, colorClass: 'text-cyan-600 dark:text-cyan-400', activeBg: 'bg-gradient-to-r from-cyan-500 to-sky-500' },
-    { id: 'studio', label: 'Studio', Icon: Upload, colorClass: 'text-purple-600 dark:text-purple-400', activeBg: 'bg-gradient-to-r from-violet-500 to-fuchsia-500' },
+    { id: 'today', label: tr(uiLang, 'nav.today'), Icon: Home, colorClass: 'text-amber-600 dark:text-amber-400', activeBg: 'bg-gradient-to-r from-amber-500 to-orange-500' },
+    { id: 'bible', label: tr(uiLang, 'nav.bible'), Icon: BookText, colorClass: 'text-blue-600 dark:text-blue-400', activeBg: 'bg-gradient-to-r from-blue-500 to-indigo-500' },
+    { id: 'library', label: tr(uiLang, 'nav.library'), Icon: BookOpen, colorClass: 'text-emerald-600 dark:text-emerald-400', activeBg: 'bg-gradient-to-r from-emerald-500 to-teal-500' },
+    { id: 'prayer', label: tr(uiLang, 'nav.prayer'), Icon: Heart, colorClass: 'text-rose-600 dark:text-rose-400', activeBg: 'bg-gradient-to-r from-rose-500 to-pink-500' },
+    { id: 'downloads', label: tr(uiLang, 'nav.saved'), Icon: HardDriveDownload, colorClass: 'text-cyan-600 dark:text-cyan-400', activeBg: 'bg-gradient-to-r from-cyan-500 to-sky-500' },
+    { id: 'studio', label: tr(uiLang, 'nav.studio'), Icon: Upload, colorClass: 'text-purple-600 dark:text-purple-400', activeBg: 'bg-gradient-to-r from-violet-500 to-fuchsia-500' },
   ];
 
   const handleSplashFinish = useCallback(() => setShowSplash(false), []);
@@ -1483,8 +1567,8 @@ function RighteousLivingApp() {
               <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {[
                   {
-                    label: 'Daily Prayer',
-                    sub: 'Open guided prayer',
+                    label: tr(uiLang, 'today.dailyPrayer'),
+                    sub: tr(uiLang, 'today.openGuidedPrayer'),
                     Icon: Sun,
                     iconBg: 'bg-gradient-to-br from-rose-500 to-pink-500 text-white',
                     titleClass: 'text-rose-700 dark:text-rose-300',
@@ -1494,8 +1578,8 @@ function RighteousLivingApp() {
                     },
                   },
                   {
-                    label: 'Daily Examen',
-                    sub: 'Open daily examen',
+                    label: tr(uiLang, 'today.dailyExamen'),
+                    sub: tr(uiLang, 'today.openDailyExamen'),
                     Icon: Sunset,
                     iconBg: 'bg-gradient-to-br from-violet-500 to-indigo-600 text-white',
                     titleClass: 'text-violet-700 dark:text-violet-300',
@@ -1524,10 +1608,10 @@ function RighteousLivingApp() {
               {/* Calm Daily Stats Strip */}
               <section className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
                 {[
-                  { label: 'Sessions Available', value: visibleItems.length, numClass: 'text-blue-600 dark:text-blue-400', labelClass: 'text-blue-700/80 dark:text-blue-300/80' },
-                  { label: 'Completed', value: prefs.completedCount || 0, numClass: 'text-emerald-600 dark:text-emerald-400', labelClass: 'text-emerald-700/80 dark:text-emerald-300/80' },
-                  { label: 'Day Streak', value: prefs.streakCount || 0, numClass: 'text-orange-600 dark:text-orange-400', labelClass: 'text-orange-700/80 dark:text-orange-300/80' },
-                  { label: 'Saved Offline', value: offlineRecords.length, numClass: 'text-purple-600 dark:text-purple-400', labelClass: 'text-purple-700/80 dark:text-purple-300/80' },
+                  { label: tr(uiLang, 'today.sessionsAvailable'), value: visibleItems.length, numClass: 'text-blue-600 dark:text-blue-400', labelClass: 'text-blue-700/80 dark:text-blue-300/80' },
+                  { label: tr(uiLang, 'today.completed'), value: prefs.completedCount || 0, numClass: 'text-emerald-600 dark:text-emerald-400', labelClass: 'text-emerald-700/80 dark:text-emerald-300/80' },
+                  { label: tr(uiLang, 'today.dayStreak'), value: prefs.streakCount || 0, numClass: 'text-orange-600 dark:text-orange-400', labelClass: 'text-orange-700/80 dark:text-orange-300/80' },
+                  { label: tr(uiLang, 'today.savedOffline'), value: offlineRecords.length, numClass: 'text-purple-600 dark:text-purple-400', labelClass: 'text-purple-700/80 dark:text-purple-300/80' },
                 ].map((stat) => (
                   <div
                     key={stat.label}
@@ -1539,12 +1623,93 @@ function RighteousLivingApp() {
                 ))}
               </section>
 
+              {/* Power Suite & Studio Tools on Today's Page */}
+              <section className="space-y-3.5">
+                <div>
+                  <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight rl-gradient-rainbow inline-block">
+                    {tr(uiLang, 'today.toolsHeading')}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+                    {tr(uiLang, 'today.toolsSubtitle')}
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {[
+                    {
+                      label: tr(uiLang, 'today.toolExplorer'),
+                      sub: tr(uiLang, 'today.toolExplorerSub'),
+                      Icon: FolderOpen,
+                      bg: 'from-sky-500 to-blue-600',
+                      onClick: () => setExplorerOpen(true),
+                    },
+                    {
+                      label: tr(uiLang, 'today.toolTranscriber'),
+                      sub: tr(uiLang, 'today.toolTranscriberSub'),
+                      Icon: Mic,
+                      bg: 'from-emerald-500 to-teal-600',
+                      onClick: () => setTranscriberOpen(true),
+                    },
+                    {
+                      label: tr(uiLang, 'today.toolChatbot'),
+                      sub: tr(uiLang, 'today.toolChatbotSub'),
+                      Icon: Bot,
+                      bg: 'from-violet-500 to-purple-600',
+                      onClick: () => setChatbotOpen(true),
+                    },
+                    {
+                      label: tr(uiLang, 'today.toolTts'),
+                      sub: tr(uiLang, 'today.toolTtsSub'),
+                      Icon: Volume2,
+                      bg: 'from-amber-500 to-orange-600',
+                      onClick: () => setTtsOpen(true),
+                    },
+                    {
+                      label: tr(uiLang, 'today.toolMatatu'),
+                      sub: tr(uiLang, 'today.toolMatatuSub'),
+                      Icon: Spade,
+                      bg: 'from-rose-500 to-pink-600',
+                      onClick: () => setMatatuOpen(true),
+                    },
+                    {
+                      label: tr(uiLang, 'today.toolFreeUpload'),
+                      sub: tr(uiLang, 'today.toolFreeUploadSub'),
+                      Icon: InfinityIcon,
+                      bg: 'from-cyan-500 to-sky-600',
+                      onClick: () => setFreeHostOpen(true),
+                    },
+                    {
+                      label: tr(uiLang, 'today.toolBrowser'),
+                      sub: tr(uiLang, 'today.toolBrowserSub'),
+                      Icon: Globe,
+                      bg: 'from-slate-600 to-slate-800',
+                      onClick: () => openInAppBrowser('https://globalrecordings.net', 'Global Recordings Network'),
+                    },
+                  ].map(({ label, sub, Icon, bg, onClick }) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={onClick}
+                      className="text-left rounded-2xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-3.5 hover:border-[var(--accent)] hover:shadow-sm transition-all flex items-center gap-3"
+                    >
+                      <span className={`flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br ${bg} text-white shadow-sm shrink-0`}>
+                        <Icon className="h-5 w-5" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-display text-sm font-bold truncate">{label}</span>
+                        <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">{sub}</span>
+                      </span>
+                      <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </section>
+
               {/* Daily Content Channels — ONLY owner-selected uploads (Devotion, Bible Reading, Song) */}
               {todayChannelItems.length > 0 && (
                 <section className="space-y-4">
                   <div>
                     <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight rl-gradient-rainbow inline-block">
-                      Daily Content Channels
+                      {tr(uiLang, 'today.dailyChannels')}
                     </h2>
                   </div>
 
@@ -1857,10 +2022,10 @@ function RighteousLivingApp() {
               <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
                 <div>
                   <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight">
-                    Saved & Offline
+                    {tr(uiLang, 'saved.title')}
                   </h1>
                   <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 tabular-nums">
-                    {offlineRecords.length} offline sessions{offlineBytes > 0 ? ` · ${formatBytes(offlineBytes)} cached` : ''} · {bookmarkedItems.length} bookmarks
+                    {offlineRecords.length} offline sessions{offlineBytes > 0 ? ` · ${formatBytes(offlineBytes)} cached` : ''} · {bookmarkedItems.length} {tr(uiLang, 'saved.bookmarks').toLowerCase()}
                   </p>
                 </div>
 
@@ -1871,7 +2036,7 @@ function RighteousLivingApp() {
                       savedSubTab === 'offline' ? 'bg-white dark:bg-[#1c212b] shadow-sm' : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    Offline ({offlineRecords.length})
+                    {tr(uiLang, 'saved.offline')} ({offlineRecords.length})
                   </button>
                   <button
                     onClick={() => setSavedSubTab('bookmarks')}
@@ -1879,7 +2044,7 @@ function RighteousLivingApp() {
                       savedSubTab === 'bookmarks' ? 'bg-white dark:bg-[#1c212b] shadow-sm' : 'text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    Bookmarks ({bookmarkedItems.length})
+                    {tr(uiLang, 'saved.bookmarks')} ({bookmarkedItems.length})
                   </button>
                 </div>
               </div>
@@ -1932,25 +2097,39 @@ function RighteousLivingApp() {
               {savedSubTab === 'bookmarks' && (
                 bookmarkedItems.length > 0 ? (
                   <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-                    {bookmarkedItems.map((item) => {
-                      const cat = CATEGORY_MAP[item.category];
+                    {bookmarkedItems.map(({ item, isFallback }) => {
+                      const normCat = normalizeContentCategory(item.category);
+                      const cat = CATEGORY_MAP[normCat];
                       return (
                         <div key={item.id} className="flex items-center gap-2.5 px-3 py-2.5">
                           <SafeImage
                             src={item.coverImageUrl || cat.defaultCover}
                             alt={item.title}
-                            category={item.category}
+                            category={normCat}
                             className="h-6 w-6 rounded-md object-cover shrink-0"
                           />
                           <div className="min-w-0 flex-1">
                             <h3 className="text-xs sm:text-sm font-semibold truncate leading-tight">{item.title}</h3>
-                            <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">{cat.shortLabel} · {item.publishDate}</p>
+                            <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">
+                              {cat.shortLabel} · {item.publishDate}
+                              {isFallback ? ' · Metadata saved' : ''}
+                            </p>
                           </div>
+                          {!isFallback && (
+                            <button
+                              onClick={() => openSession(item)}
+                              className="rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)]"
+                            >
+                              {tr(uiLang, 'common.open')}
+                            </button>
+                          )}
                           <button
-                            onClick={() => openSession(item)}
-                            className="rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)]"
+                            onClick={() => void handleToggleBookmark(item)}
+                            className="flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                            aria-label="Remove bookmark"
+                            title="Remove bookmark"
                           >
-                            Open
+                            <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       );
@@ -2029,6 +2208,7 @@ function RighteousLivingApp() {
                 onSignIn={() => void handleSignIn()}
                 onSignOut={() => void handleSignOut()}
                 onNotice={showToast}
+                onBack={() => setActiveView('today')}
               />
             </motion.div>
           )}
@@ -2160,6 +2340,38 @@ function RighteousLivingApp() {
         }}
         onOpenBibleRef={openBibleRef}
       />
+      {/* Today's Page Power Suite Modals */}
+      <FileExplorerModal
+        open={explorerOpen}
+        onClose={() => setExplorerOpen(false)}
+        onNotice={showToast}
+      />
+      <AudioTranscriberModal
+        open={transcriberOpen}
+        onClose={() => setTranscriberOpen(false)}
+        onNotice={showToast}
+      />
+      <AiChatbotModal
+        open={chatbotOpen}
+        onClose={() => setChatbotOpen(false)}
+        onNotice={showToast}
+      />
+      <MatatuGameModal
+        open={matatuOpen}
+        onClose={() => setMatatuOpen(false)}
+        soundEffectsEnabled={prefs.soundEffects !== false}
+      />
+      <TextToSpeechModal
+        open={ttsOpen}
+        onClose={() => setTtsOpen(false)}
+        onNotice={showToast}
+      />
+      <FreeUploadGuideModal
+        open={freeHostOpen}
+        onClose={() => setFreeHostOpen(false)}
+        onOpenBrowser={(url, title) => openInAppBrowser(url, title)}
+        onNotice={showToast}
+      />
     </div>
   );
 }
@@ -2169,7 +2381,6 @@ export default function App() {
     <ErrorBoundary>
       <RighteousLivingApp />
       <InAppBrowserHost />
-      <WordDictionaryHost />
     </ErrorBoundary>
   );
 }

@@ -8,9 +8,28 @@ import net from 'net';
 import multer from 'multer';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import JSZip from 'jszip';
+import { GoogleGenAI } from '@google/genai';
 import 'dotenv/config';
 
 const PORT = Number(process.env.PORT || 3000);
+
+// Shared server-side Gemini clients (never exposed to browser)
+const geminiAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+// Audio transcription (gemini-3.5-transcribe) & TTS (gemini-3.8-flash*-tts) require v1beta
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+const transcribeUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 32 * 1024 * 1024 },
+});
 const ROOT_DIR = process.cwd();
 const UPLOADS_DIR = path.resolve(ROOT_DIR, 'uploads');
 const DIST_DIR = path.resolve(ROOT_DIR, 'dist');
@@ -143,7 +162,7 @@ function sanitizeDownloadName(name: string, fallback: string): string {
 
 async function startServer(): Promise<void> {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -368,6 +387,44 @@ async function startServer(): Promise<void> {
         }
       }
 
+      // Full native Android permissions & system PiP/Overlay template
+      zip.file(
+        'android-template/AndroidManifest.permissions.xml',
+        `<?xml version="1.0" encoding="utf-8"?>
+<!-- Merge these permissions & activity flags into android/app/src/main/AndroidManifest.xml after running "npx cap add android" -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+  <!-- Display over other apps / Floating Window -->
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+  <!-- Camera, Microphone & Contacts -->
+  <uses-permission android:name="android.permission.CAMERA" />
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <uses-permission android:name="android.permission.READ_CONTACTS" />
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+  <!-- Full Media & Internal Storage Access -->
+  <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+  <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+  <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+  <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+
+  <!-- Add these attributes to <activity android:name=".MainActivity"> for real floating Picture-in-Picture over other apps: -->
+  <!--
+    android:supportsPictureInPicture="true"
+    android:resizeableActivity="true"
+    android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|keyboard|locale|fontScale|uiMode"
+  -->
+</manifest>
+`,
+      );
+
       zip.file(
         '.github/workflows/build-android-apk.yml',
         `name: Build Offline Android APK
@@ -561,15 +618,263 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
     }
   });
 
-  // Self-sufficient in-app browser HTML proxy (keeps GRN, Digital Bible Society & downloads inside the app)
+  // ---------- Gemini AI Server Routes (Ask Anything Chat, Audio Transcriber, Realistic TTS) ----------
+  const formatGeminiError = (err: unknown): { status: number; message: string } => {
+    const raw = err instanceof Error ? err.message : String(err);
+    if (!process.env.GEMINI_API_KEY) {
+      return {
+        status: 500,
+        message: 'Gemini API key is not configured yet. Please check Settings > Secrets.',
+      };
+    }
+    if (/API_KEY_INVALID|PERMISSION_DENIED|403/i.test(raw)) {
+      return {
+        status: 403,
+        message: 'Please check your Gemini API key in Settings > Secrets.',
+      };
+    }
+    if (/RESOURCE_EXHAUSTED|429|quota/i.test(raw)) {
+      return {
+        status: 429,
+        message: 'Gemini API rate limit reached briefly. Wait a few seconds and try again.',
+      };
+    }
+    return { status: 502, message: raw.slice(0, 260) || 'Gemini request failed.' };
+  };
+
+  // Multi-turn streaming AI Chatbot (Ask Anything, like ChatGPT)
+  app.post('/api/gemini/chat', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        messages?: { role: 'user' | 'model'; text: string }[];
+        systemInstruction?: string;
+        thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
+      };
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      const cleanMessages = messages
+        .filter((m) => m && typeof m.text === 'string' && m.text.trim())
+        .slice(-24);
+      if (cleanMessages.length === 0) {
+        res.status(400).json({ error: 'Message text is required.' });
+        return;
+      }
+
+      const systemInstruction =
+        typeof body.systemInstruction === 'string' && body.systemInstruction.trim()
+          ? body.systemInstruction.trim().slice(0, 2000)
+          : 'You are a brilliant, warm, crystal-clear AI assistant built into Righteous Living. Answer any question in the world accurately, clearly, and helpfully using clean Markdown formatting.';
+
+      const allowedLevels = new Set(['minimal', 'low', 'medium', 'high']);
+      const thinkingLevel = allowedLevels.has(body.thinkingLevel || '')
+        ? body.thinkingLevel
+        : 'low';
+
+      const replayInput = cleanMessages.map((m) =>
+        m.role === 'model'
+          ? { type: 'model_output' as const, content: [{ type: 'text' as const, text: m.text.slice(0, 12000) }] }
+          : { type: 'user_input' as const, content: [{ type: 'text' as const, text: m.text.slice(0, 12000) }] },
+      );
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+
+      const stream = await geminiAi.interactions.create({
+        model: 'gemini-helium',
+        input: replayInput.length === 1 ? cleanMessages[0].text.slice(0, 12000) : replayInput,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: thinkingLevel },
+        stream: true,
+        store: false,
+      });
+
+      for await (const event of stream) {
+        if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+          res.write(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`);
+        }
+      }
+      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+      res.end();
+    } catch (err) {
+      const info = formatGeminiError(err);
+      if (!res.headersSent) {
+        res.status(info.status).json({ error: info.message });
+      } else {
+        res.write(`data: ${JSON.stringify({ error: info.message })}\n\n`);
+        res.end();
+      }
+    }
+  });
+
+  // Fastest Gemini Audio-to-Text Transcriber (gemini-3.5-transcribe on v1beta)
+  app.post('/api/gemini/transcribe', transcribeUpload.single('file'), async (req: Request, res: Response) => {
+    try {
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({ error: 'Please upload or record an audio file first.' });
+        return;
+      }
+      const includeTimestamps = String(req.body?.includeTimestamps ?? 'true') === 'true';
+      const speakerLabels = String(req.body?.speakerLabels ?? 'false') === 'true';
+      const languageHint = typeof req.body?.language === 'string' ? req.body.language.trim().slice(0, 60) : '';
+
+      const mimeType =
+        file.mimetype && file.mimetype !== 'application/octet-stream'
+          ? file.mimetype
+          : 'audio/mp3';
+      const base64Data = file.buffer.toString('base64');
+
+      const instructions: string[] = ['Transcribe this audio accurately and completely with clean punctuation.'];
+      if (includeTimestamps) {
+        instructions.push('Prefix every paragraph or sentence group with a timestamp in [MM:SS] format.');
+      } else {
+        instructions.push('Do NOT include any timestamps or time codes.');
+      }
+      if (speakerLabels) {
+        instructions.push('Label speaker changes cleanly (e.g. Speaker 1:, Speaker 2:).');
+      }
+      if (languageHint && languageHint !== 'auto') {
+        instructions.push(`Primary language hint: ${languageHint}.`);
+      }
+
+      const interaction = await audioAi.interactions.create({
+        model: 'gemini-3.5-transcribe',
+        input: [
+          {
+            type: 'audio',
+            data: base64Data,
+            mime_type: mimeType,
+          },
+          {
+            type: 'text',
+            text: instructions.join(' '),
+          },
+        ],
+        store: false,
+      });
+
+      const transcript = (interaction.output_text || '').trim();
+      if (!transcript) {
+        res.status(502).json({ error: 'No speech was detected in this audio file.' });
+        return;
+      }
+      res.json({ transcript });
+    } catch (err) {
+      const info = formatGeminiError(err);
+      res.status(info.status).json({ error: info.message });
+    }
+  });
+
+  // Realistic Gemini Text-to-Speech (gemini-3.8-flash-lite-tts / gemini-3.8-flash-tts on v1beta)
+  app.post('/api/gemini/tts', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        text?: string;
+        voice?: string;
+        language?: string;
+        style?: string;
+        model?: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts';
+      };
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text) {
+        res.status(400).json({ error: 'Text is required for speech generation.' });
+        return;
+      }
+      if (text.length > 5000) {
+        res.status(400).json({ error: 'Chunk too large. Split into chunks of up to 5000 characters.' });
+        return;
+      }
+
+      const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+      const voice = allowedVoices.has(body.voice || '') ? body.voice! : 'Kore';
+      const language = typeof body.language === 'string' && body.language.trim() ? body.language.trim().slice(0, 16) : 'en-US';
+      const style = typeof body.style === 'string' && body.style.trim() ? body.style.trim().slice(0, 200) : '';
+      const selectedModel = body.model === 'gemini-3.8-flash-tts' ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts';
+
+      const interaction = await audioAi.interactions.create({
+        model: selectedModel,
+        input: [
+          {
+            type: 'text',
+            text,
+            ...(style
+              ? {
+                  annotations: [
+                    {
+                      type: 'speech_metadata' as const,
+                      style,
+                    },
+                  ],
+                }
+              : {}),
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language,
+              voice,
+            },
+          ],
+        },
+        store: false,
+      });
+
+      const audio = interaction.output_audio;
+      if (!audio?.data) {
+        res.status(502).json({ error: 'No audio was returned by the TTS engine.' });
+        return;
+      }
+      res.json({
+        audioBase64: audio.data,
+        mimeType: audio.mime_type || 'audio/wav',
+      });
+    } catch (err) {
+      const info = formatGeminiError(err);
+      res.status(info.status).json({ error: info.message });
+    }
+  });
+
+  // Self-sufficient in-app Desktop-Mode browser HTML proxy (keeps GRN, Digital Bible Society & ALL downloads inside the app)
+  const DESKTOP_UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  const MOBILE_UA =
+    'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+
+  const fetchSafeBrowser = async (initialUrl: string, desktopMode: boolean, maxRedirects = 5): Promise<{ resp: globalThis.Response; finalUrl: string }> => {
+    let current = initialUrl;
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      await assertSafePublicUrl(current);
+      const resp = await fetch(current, {
+        redirect: 'manual',
+        headers: {
+          'User-Agent': desktopMode ? DESKTOP_UA : MOBILE_UA,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers.get('location');
+        if (!loc) return { resp, finalUrl: current };
+        current = new URL(loc, current).href;
+        continue;
+      }
+      return { resp, finalUrl: current };
+    }
+    throw new Error('Too many redirects.');
+  };
+
   app.get('/api/browser-proxy', async (req: Request, res: Response) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const desktopMode = String(req.query.desktop ?? '1') !== '0';
     if (!rawUrl) {
       res.status(400).send('Missing url parameter.');
       return;
     }
     try {
-      const { resp, finalUrl } = await fetchSafeFollowingRedirects(rawUrl);
+      const { resp, finalUrl } = await fetchSafeBrowser(rawUrl, desktopMode);
       const contentType = resp.headers.get('content-type') || '';
 
       if (!contentType.toLowerCase().includes('text/html')) {
@@ -582,17 +887,51 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
 
       let html = await resp.text();
       const safeBase = finalUrl.replace(/"/g, '&quot;');
+      const desktopViewportMeta = desktopMode
+        ? '<meta name="viewport" content="width=1280, initial-scale=0.35, minimum-scale=0.25, maximum-scale=5, user-scalable=yes" /><style>html{min-width:1024px !important;}body{overflow-x:auto !important;}</style>'
+        : '';
+
       const injected = `
 <base href="${safeBase}" target="_self" />
+${desktopViewportMeta}
 <script>
 (function(){
   var BASE = ${JSON.stringify(finalUrl)};
-  var DOWNLOAD_RE = /\\.(mp3|m4a|wav|ogg|aac|flac|opus|mp4|m4v|webm|mov|mkv|3gp|pdf|epub|zip|doc|docx|txt|srt|vtt|lrc)(\\?|#|$)/i;
+  var DOWNLOAD_RE = /\\.(mp3|m4a|wav|ogg|aac|flac|opus|mp4|m4v|webm|mov|mkv|3gp|pdf|epub|zip|rar|7z|tar|gz|doc|docx|xls|xlsx|ppt|pptx|csv|txt|srt|vtt|lrc|apk)(\\?|#|$)/i;
+  var DL_PATH_RE = /([?&](download|dl|export|attachment)=1|\\/download\\/|\\/downloads\\/)/i;
   function abs(u){ try { return new URL(u, BASE).href; } catch(e){ return ''; } }
   function sendNav(u){ if (!u) return; window.parent.postMessage({ type: 'RL_BROWSER_NAV', url: u }, '*'); }
   function sendDownload(u, name){ if (!u) return; window.parent.postMessage({ type: 'RL_BROWSER_DOWNLOAD', url: u, filename: name || '' }, '*'); }
-  var origOpen = window.open;
-  window.open = function(u){ if (u) { sendNav(abs(u)); } return null; };
+  function isDownloadUrl(u){ return DOWNLOAD_RE.test(u) || DL_PATH_RE.test(u); }
+
+  // Intercept window.open & dynamic downloads completely so Chrome never opens
+  window.open = function(u){
+    if (u) {
+      var full = abs(u);
+      if (isDownloadUrl(full)) sendDownload(full, (full.split('/').pop() || '').split('?')[0]);
+      else sendNav(full);
+    }
+    return null;
+  };
+
+  // Intercept programmatic anchor.click() used by GRN / Digital Bible Society download buttons
+  var origAnchorClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function(){
+    try {
+      var raw = this.getAttribute('href') || this.href || '';
+      var full = abs(raw);
+      if (full && /^https?:\\/\\//i.test(full)) {
+        if (this.hasAttribute('download') || isDownloadUrl(full)) {
+          sendDownload(full, this.getAttribute('download') || (full.split('/').pop() || '').split('?')[0]);
+          return;
+        }
+        sendNav(full);
+        return;
+      }
+    } catch(e){}
+    return origAnchorClick.apply(this, arguments);
+  };
+
   document.addEventListener('click', function(ev){
     var el = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
     if (!el) return;
@@ -602,12 +941,13 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
     if (!full || !/^https?:\\/\\//i.test(full)) return;
     ev.preventDefault();
     ev.stopPropagation();
-    if (el.hasAttribute('download') || DOWNLOAD_RE.test(full)) {
+    if (el.hasAttribute('download') || isDownloadUrl(full)) {
       sendDownload(full, el.getAttribute('download') || (full.split('/').pop() || '').split('?')[0]);
     } else {
       sendNav(full);
     }
   }, true);
+
   document.addEventListener('submit', function(ev){
     var form = ev.target;
     if (!form || !form.tagName || form.tagName.toLowerCase() !== 'form') return;
@@ -622,11 +962,20 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
       sendNav(url.href);
     } catch(e){}
   }, true);
+
+  try {
+    if (document.title) {
+      window.parent.postMessage({ type: 'RL_BROWSER_TITLE', title: document.title, url: BASE }, '*');
+    }
+  } catch(e){}
 })();
 </script>`;
 
-      // Strip restrictive CSP meta tags that block our navigation bridge
+      // Strip restrictive CSP and existing mobile viewport tags when desktop mode is enforced
       html = html.replace(/<meta[^>]+http-equiv=["']?content-security-policy["']?[^>]*>/gi, '');
+      if (desktopMode) {
+        html = html.replace(/<meta[^>]+name=["']?viewport["']?[^>]*>/gi, '');
+      }
       if (/<head[^>]*>/i.test(html)) {
         html = html.replace(/<head([^>]*)>/i, `<head$1>${injected}`);
       } else {

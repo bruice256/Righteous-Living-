@@ -92,6 +92,11 @@ export interface UserPreferences {
   completedCount: number;
   lastActiveDate?: string;
   backendBaseUrl?: string;
+  uiLanguage?: 'en' | 'nyn' | 'lg' | 'sw';
+  uiFont?: string;
+  browserDesktopMode?: boolean;
+  keepScreenAwake?: boolean;
+  soundEffects?: boolean;
 }
 
 export interface JournalEntry {
@@ -310,6 +315,11 @@ export const DEFAULT_PREFS: UserPreferences = {
   streakCount: 0,
   completedCount: 0,
   backendBaseUrl: '',
+  uiLanguage: 'en',
+  uiFont: 'dm-sans',
+  browserDesktopMode: true,
+  keepScreenAwake: false,
+  soundEffects: true,
 };
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {

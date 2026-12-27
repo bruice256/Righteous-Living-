@@ -33,14 +33,12 @@ import {
   PictureInPicture2,
 } from 'lucide-react';
 import type {
-  AmbientPreset,
   ContentItem,
   JournalMood,
   SavedQuote,
   UserPreferences,
 } from '../types';
 import {
-  AMBIENT_PRESETS,
   CATEGORY_MAP,
   formatBytes,
   formatDisplayDate,
@@ -55,7 +53,6 @@ import {
   findActiveCueIndex,
   triggerTextDownload,
 } from '../lib/transcriptParser';
-import { ambientEngine } from '../lib/ambientAudio';
 import {
   isFirestoreMediaUrl,
   loadFirestoreMediaBlob,
@@ -254,9 +251,8 @@ export function SessionPlayerModal({
   const [focusMode, setFocusMode] = useState(false);
   const [sleepMinutes, setSleepMinutes] = useState(0);
   const [sleepEndsAt, setSleepEndsAt] = useState<number | null>(null);
-  const [activeAmbient, setActiveAmbient] = useState<AmbientPreset>(item.ambientPreset || prefs.ambientPreset || 'none');
   const [useSpeechPreview, setUseSpeechPreview] = useState(false);
-  const [panel, setPanel] = useState<'none' | 'ambient' | 'sleep' | 'export' | 'journal' | 'queue'>('none');
+  const [panel, setPanel] = useState<'none' | 'sleep' | 'export' | 'journal' | 'queue'>('none');
   const [journalNote, setJournalNote] = useState('');
   const [journalMood, setJournalMood] = useState<JournalMood>('peaceful');
   const [journalSaving, setJournalSaving] = useState(false);
@@ -286,12 +282,10 @@ export function SessionPlayerModal({
     const startPos = isCompleted ? 0 : Math.min(initialPositionSec, Math.max(0, estimatedDuration - 2));
     setCurrentTime(startPos);
     setDuration(estimatedDuration);
-    setActiveAmbient(item.ambientPreset && item.ambientPreset !== 'none' ? item.ambientPreset : prefs.ambientPreset);
     lastSpokenCueRef.current = -1;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
-    ambientEngine.stop();
   }, [item.id]);
 
   // Keep the single <video> element aligned pixel-for-pixel over its full-player slot
@@ -433,16 +427,7 @@ export function SessionPlayerModal({
   }, [playbackRate]);
 
   useEffect(() => {
-    if (isPlaying && activeAmbient !== 'none' && !isMuted && !isVideo) {
-      ambientEngine.start(activeAmbient, prefs.ambientVolume);
-    } else {
-      ambientEngine.stop();
-    }
-  }, [isPlaying, activeAmbient, prefs.ambientVolume, isMuted, isVideo]);
-
-  useEffect(() => {
     return () => {
-      ambientEngine.stop();
       if (synthTimerRef.current) window.clearInterval(synthTimerRef.current);
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -461,7 +446,6 @@ export function SessionPlayerModal({
       if (Date.now() >= endAt) {
         setIsPlaying(false);
         mediaRef.current?.pause();
-        ambientEngine.stop();
         setSleepMinutes(0);
         setSleepEndsAt(null);
       }
@@ -515,7 +499,6 @@ export function SessionPlayerModal({
             return 0;
           }
           setIsPlaying(false);
-          ambientEngine.playBell();
           if (prefs.autoAdvance && onNext && sleepMinutes !== -1) {
             setTimeout(() => onNext(), 900);
           }
@@ -623,7 +606,6 @@ export function SessionPlayerModal({
         setIsPlaying(false);
       } else {
         try {
-          if (currentTime <= 0.2) ambientEngine.playBell();
           await mediaRef.current.play();
           setIsPlaying(true);
           setMediaError('');
@@ -640,7 +622,6 @@ export function SessionPlayerModal({
         setCurrentTime(0);
         lastSpokenCueRef.current = -1;
       }
-      if (!isPlaying && currentTime <= 0.2) ambientEngine.playBell();
       setIsPlaying((p) => !p);
     }
   }, [isDocument, hasRealMedia, isPlaying, currentTime, isTemplatePreview, duration, estimatedDuration]);
@@ -705,7 +686,6 @@ export function SessionPlayerModal({
 
   const handleMediaEnded = () => {
     setIsPlaying(false);
-    ambientEngine.playBell();
     onSaveProgress(item, duration, duration, true);
     if (loop && mediaRef.current) {
       mediaRef.current.currentTime = 0;
@@ -1385,50 +1365,6 @@ export function SessionPlayerModal({
                         </motion.div>
                       )}
 
-                      {panel === 'ambient' && (
-                        <motion.div
-                          initial={{ opacity: 0, height: 0 }}
-                          animate={{ opacity: 1, height: 'auto' }}
-                          exit={{ opacity: 0, height: 0 }}
-                          className="overflow-hidden"
-                        >
-                          <div className="mt-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#191d24] p-4">
-                            <div className="flex items-center justify-between mb-3">
-                              <p className="text-xs font-semibold">Ambient Soundscape</p>
-                              <span className="text-xs text-slate-500 tabular-nums">{Math.round(prefs.ambientVolume * 100)}%</span>
-                            </div>
-                            <input
-                              type="range"
-                              min={0}
-                              max={1}
-                              step={0.05}
-                              value={prefs.ambientVolume}
-                              onChange={(e) => onUpdatePrefs({ ambientVolume: Number(e.target.value) })}
-                              className="md-slider w-full mb-3"
-                              aria-label="Ambient volume"
-                            />
-                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                              {AMBIENT_PRESETS.map((preset) => (
-                                <button
-                                  key={preset.id}
-                                  onClick={() => {
-                                    setActiveAmbient(preset.id);
-                                    onUpdatePrefs({ ambientPreset: preset.id });
-                                  }}
-                                  className={`rounded-xl px-3 py-2 text-left text-xs transition-colors border ${
-                                    activeAmbient === preset.id
-                                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] font-medium'
-                                      : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-                                  }`}
-                                >
-                                  <div className="font-medium">{preset.label}</div>
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </motion.div>
-                      )}
-
                       {panel === 'sleep' && (
                         <motion.div
                           initial={{ opacity: 0, height: 0 }}
@@ -1720,21 +1656,6 @@ export function SessionPlayerModal({
                         title="Playback speed"
                       >
                         {playbackRate}x
-                      </button>
-                      <button
-                        onClick={() => {
-                          if (focusMode) setFocusMode(false);
-                          setPanel(panel === 'ambient' ? 'none' : 'ambient');
-                        }}
-                        className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
-                          activeAmbient !== 'none' || panel === 'ambient'
-                            ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
-                            : 'hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                        title="Ambient background sound"
-                        aria-label="Ambient background sound"
-                      >
-                        <Wind className="h-4 w-4" />
                       </button>
                     </div>
 

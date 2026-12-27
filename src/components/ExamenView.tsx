@@ -12,12 +12,10 @@ import {
   Sparkles,
   Trash2,
   Upload,
-  VolumeX,
   X,
 } from 'lucide-react';
-import type { AmbientPreset, ContentItem, JournalMood, TranscriptCue } from '../types';
+import type { ContentItem, JournalMood, TranscriptCue } from '../types';
 import {
-  AMBIENT_PRESETS,
   GENERATED_IMAGES,
   formatBytes,
   formatDisplayDate,
@@ -25,7 +23,6 @@ import {
   getTodayIsoDate,
   isValidSafeHref,
 } from '../types';
-import { ambientEngine } from '../lib/ambientAudio';
 import {
   findActiveCueIndex,
   importSubtitleFileContent,
@@ -74,8 +71,6 @@ export function ExamenView({
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [instrumentalPreset, setInstrumentalPreset] = useState<AmbientPreset>('warm_pad');
-  const [instrumentalVol, setInstrumentalVol] = useState(0.24);
   const [resolvedAudioUrl, setResolvedAudioUrl] = useState('');
   const [audioError, setAudioError] = useState('');
 
@@ -95,7 +90,6 @@ export function ExamenView({
   const [edMimeType, setEdMimeType] = useState('');
   const [edChunkCount, setEdChunkCount] = useState(0);
   const [edDurationSec, setEdDurationSec] = useState(0);
-  const [edAmbient, setEdAmbient] = useState<AmbientPreset>('warm_pad');
   const [edCues, setEdCues] = useState<TranscriptCue[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadPct, setUploadPct] = useState<number | null>(null);
@@ -136,7 +130,7 @@ export function ExamenView({
     setDuration(examenItem?.durationSec || 0);
     setAudioError('');
     setResolvedAudioUrl('');
-    setInstrumentalPreset(examenItem?.ambientPreset || 'warm_pad');
+    setResolvedAudioUrl('');
 
     const url = examenItem?.mediaUrl || '';
     if (!url) return;
@@ -161,19 +155,9 @@ export function ExamenView({
     };
   }, [examenItem]);
 
-  // Sync continuous background instrumental
-  useEffect(() => {
-    if (isPlaying && instrumentalPreset !== 'none') {
-      ambientEngine.start(instrumentalPreset, instrumentalVol);
-    } else if (!isPlaying) {
-      ambientEngine.stop();
-    }
-  }, [isPlaying, instrumentalPreset, instrumentalVol]);
-
   useEffect(() => {
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      ambientEngine.stop();
     };
   }, []);
 
@@ -228,7 +212,6 @@ export function ExamenView({
       setIsPlaying(false);
     } else {
       try {
-        ambientEngine.playBell();
         await audioRef.current.play();
         setIsPlaying(true);
         setAudioError('');
@@ -267,7 +250,7 @@ export function ExamenView({
       setEdMimeType(examenItem.mimeType || '');
       setEdChunkCount(examenItem.chunkCount || 0);
       setEdDurationSec(examenItem.durationSec || 0);
-      setEdAmbient(examenItem.ambientPreset || 'warm_pad');
+      setEdDurationSec(examenItem.durationSec || 0);
     } else {
       setEdTitle('');
       setEdScripture('');
@@ -279,7 +262,7 @@ export function ExamenView({
       setEdMimeType('');
       setEdChunkCount(0);
       setEdDurationSec(0);
-      setEdAmbient('warm_pad');
+      setEdDurationSec(0);
     }
     setEditorOpen(true);
   };
@@ -378,7 +361,7 @@ export function ExamenView({
         mimeType: edMimeType,
         chunkCount: edChunkCount,
         cues: finalCues,
-        ambientPreset: edAmbient,
+        ambientPreset: 'none',
         published: true,
         featured: Boolean(examenItem?.featured),
         createdBy: examenItem?.createdBy || currentUid || '',
@@ -422,7 +405,6 @@ export function ExamenView({
           onTimeUpdate={(e) => setCurrentTime((e.target as HTMLAudioElement).currentTime)}
           onEnded={() => {
             setIsPlaying(false);
-            ambientEngine.playBell();
           }}
           onError={() => setAudioError('Audio file could not be loaded.')}
         />
@@ -485,25 +467,6 @@ export function ExamenView({
                 {examenItem ? 'Edit Upload' : 'Upload Examen'}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                setInstrumentalPreset((p) => {
-                  const next = p === 'none' ? 'warm_pad' : 'none';
-                  if (next === 'none') ambientEngine.stop();
-                  else if (isPlaying) ambientEngine.start(next, instrumentalVol);
-                  return next;
-                });
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-medium transition-colors ${
-                instrumentalPreset !== 'none'
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              {instrumentalPreset !== 'none' ? <Music className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-              {instrumentalPreset !== 'none' ? 'Instrumental' : 'Music Off'}
-            </button>
           </div>
         </div>
 
@@ -628,17 +591,6 @@ export function ExamenView({
                 placeholder="Or paste direct HTTPS MP3 link"
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-1.5 text-xs focus:border-[var(--accent)] focus:outline-none"
               />
-              <select
-                value={edAmbient}
-                onChange={(e) => setEdAmbient(e.target.value as AmbientPreset)}
-                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-xs"
-              >
-                {AMBIENT_PRESETS.map((p) => (
-                  <option key={p.id} value={p.id} className="bg-white dark:bg-[#1a1d24]">
-                    Background: {p.label}
-                  </option>
-                ))}
-              </select>
             </div>
 
             <div className="space-y-1">
@@ -783,25 +735,7 @@ export function ExamenView({
 
               {audioError && <p className="text-xs text-red-600 dark:text-red-400">{audioError}</p>}
 
-              <div className="flex items-center justify-between gap-3 flex-wrap">
-                {instrumentalPreset !== 'none' ? (
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={0.6}
-                    step={0.05}
-                    value={instrumentalVol}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      setInstrumentalVol(v);
-                      ambientEngine.setVolume(v);
-                    }}
-                    className="md-slider w-24"
-                    aria-label="Background music volume"
-                  />
-                ) : (
-                  <span />
-                )}
+              <div className="flex items-center justify-end gap-3 flex-wrap">
 
                 <button
                   type="button"

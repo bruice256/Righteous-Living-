@@ -35,6 +35,7 @@ import {
   uploadMediaToFirestore,
 } from '../lib/firestoreMedia';
 import { ensureFreshAuthToken, extractFriendlyErrorMessage } from '../lib/firebase';
+import { resolveMediaLink } from '../lib/mediaLinkResolver';
 import { ScriptureText } from './ScriptureText';
 import type { BibleRefTarget } from '../lib/bibleRefParser';
 
@@ -110,6 +111,10 @@ export function GuidedPrayerView({
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [uploadStatus, setUploadStatus] = useState('');
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const [edWorshipUrl, setEdWorshipUrl] = useState('');
+  const [worshipUploading, setWorshipUploading] = useState(false);
+  const [worshipUploadPct, setWorshipUploadPct] = useState<number | null>(null);
+  const [resolvedWorshipUrl, setResolvedWorshipUrl] = useState('');
   const [edSaving, setEdSaving] = useState(false);
   const [edError, setEdError] = useState('');
 
@@ -170,6 +175,46 @@ export function GuidedPrayerView({
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [prayerItem]);
+
+  // Available Songs from Library for quick selection as Opening Worship Song
+  const librarySongs = useMemo(
+    () => items.filter((i) => i.category === 'song' && i.mediaUrl && !i.isBuiltInOffline),
+    [items],
+  );
+
+  // Separate Worship Song URL stored cleanly in downloadUrl when distinct from main prayer mediaUrl
+  const worshipSongRawUrl = useMemo(() => {
+    if (!prayerItem?.downloadUrl) return '';
+    if (prayerItem.downloadUrl === prayerItem.mediaUrl) return '';
+    return prayerItem.downloadUrl;
+  }, [prayerItem]);
+
+  const worshipSongLinkInfo = useMemo(
+    () => (worshipSongRawUrl && !isFirestoreMediaUrl(worshipSongRawUrl) ? resolveMediaLink(worshipSongRawUrl) : null),
+    [worshipSongRawUrl],
+  );
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl = '';
+    setResolvedWorshipUrl('');
+    if (!worshipSongRawUrl) return;
+    if (isFirestoreMediaUrl(worshipSongRawUrl)) {
+      void loadFirestoreMediaBlob(worshipSongRawUrl)
+        .then(({ blob }) => {
+          if (!active) return;
+          objectUrl = URL.createObjectURL(blob);
+          setResolvedWorshipUrl(objectUrl);
+        })
+        .catch(() => undefined);
+    } else if (worshipSongLinkInfo?.mode === 'direct' && isValidSafeHref(worshipSongLinkInfo.url)) {
+      setResolvedWorshipUrl(worshipSongLinkInfo.url);
+    }
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [worshipSongRawUrl, worshipSongLinkInfo]);
 
   // Smooth continuous background instrumental playback
   useEffect(() => {
@@ -290,6 +335,11 @@ export function GuidedPrayerView({
       );
       setEdCues(prayerItem.cues && prayerItem.cues.length > 6 ? prayerItem.cues.map((c) => ({ ...c })) : []);
       setEdMediaUrl(prayerItem.mediaUrl || '');
+      setEdWorshipUrl(
+        prayerItem.downloadUrl && prayerItem.downloadUrl !== prayerItem.mediaUrl
+          ? prayerItem.downloadUrl
+          : '',
+      );
       setEdFileName(prayerItem.fileName || '');
       setEdFileSize(prayerItem.fileSizeBytes || 0);
       setEdMimeType(prayerItem.mimeType || '');
@@ -303,6 +353,7 @@ export function GuidedPrayerView({
       setEdStageTexts(PRAYER_STAGE_DEFS.map(() => ''));
       setEdCues([]);
       setEdMediaUrl('');
+      setEdWorshipUrl('');
       setEdFileName('');
       setEdFileSize(0);
       setEdMimeType('');
@@ -311,6 +362,25 @@ export function GuidedPrayerView({
       setEdAmbient('warm_pad');
     }
     setEditorOpen(true);
+  };
+
+  const handleWorshipSongFile = async (file: File | undefined) => {
+    if (!file) return;
+    setEdError('');
+    setWorshipUploading(true);
+    setWorshipUploadPct(1);
+    try {
+      const uploaded = await uploadMediaToFirestore(file, (pct) => setWorshipUploadPct(pct));
+      setEdWorshipUrl(uploaded.mediaUrl);
+      if (!edWorshipTitle.trim()) {
+        setEdWorshipTitle(file.name.replace(/\.[^.]+$/, '').slice(0, 120));
+      }
+    } catch (err) {
+      setEdError(extractFriendlyErrorMessage(err, 'Worship song upload failed.'));
+    } finally {
+      setWorshipUploading(false);
+      setWorshipUploadPct(null);
+    }
   };
 
   const handleAudioFile = async (file: File | undefined) => {
@@ -403,9 +473,9 @@ export function GuidedPrayerView({
         scriptureRef: edScripture.trim().slice(0, 120),
         summary: edStageTexts.find((t) => t.trim())?.trim().slice(0, 1400) || '',
         durationSec: Math.max(0, edDurationSec),
-        mediaType: edMediaUrl ? 'audio' : 'audio',
+        mediaType: 'audio',
         mediaUrl: edMediaUrl.trim(),
-        downloadUrl: edMediaUrl.trim(),
+        downloadUrl: edWorshipUrl.trim() || edMediaUrl.trim(),
         coverImageUrl: prayerItem?.coverImageUrl || GENERATED_IMAGES.hero,
         fileName: edFileName,
         fileSizeBytes: edFileSize,
@@ -588,14 +658,101 @@ export function GuidedPrayerView({
               />
             </div>
 
-            <input
-              type="text"
-              maxLength={240}
-              value={edWorshipTitle}
-              onChange={(e) => setEdWorshipTitle(e.target.value)}
-              placeholder="Opening Worship Song title (optional)"
-              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a1d24] px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none"
-            />
+            {/* Stage 1: Opening Worship Song (Audio Song — NOT text) */}
+            <div className="space-y-2.5 rounded-xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-700 p-3.5">
+              <p className="text-xs font-semibold flex items-center gap-1.5 text-[var(--accent)]">
+                <Music className="h-3.5 w-3.5" />
+                1. Opening Worship Song (Audio)
+              </p>
+              <input
+                type="text"
+                maxLength={240}
+                value={edWorshipTitle}
+                onChange={(e) => setEdWorshipTitle(e.target.value)}
+                placeholder="Worship song title"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-1.5 text-xs focus:border-[var(--accent)] focus:outline-none"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                {worshipUploading && worshipUploadPct !== null ? (
+                  <div className="flex items-center gap-2.5 flex-1 min-w-[140px] py-1">
+                    <div className="h-2.5 flex-1 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-150 ease-out rounded-full"
+                        style={{ width: `${Math.max(1, Math.min(100, worshipUploadPct))}%` }}
+                      />
+                    </div>
+                    <span className="text-xs font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {Math.max(1, Math.min(100, worshipUploadPct))}%
+                    </span>
+                  </div>
+                ) : (
+                  <label className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-soft-fg)] px-3.5 py-1.5 text-xs font-medium cursor-pointer">
+                    <Upload className="h-3.5 w-3.5" />
+                    {edWorshipUrl ? 'Replace Worship Song' : 'Upload Worship Song'}
+                    <input
+                      type="file"
+                      accept="audio/*,.mp3,.m4a,.wav,.ogg"
+                      className="hidden"
+                      disabled={worshipUploading}
+                      onChange={(e) => {
+                        const input = e.currentTarget;
+                        const picked = input.files?.[0];
+                        void handleWorshipSongFile(picked).finally(() => {
+                          input.value = '';
+                        });
+                      }}
+                    />
+                  </label>
+                )}
+                {edWorshipUrl && !worshipUploading && (
+                  <button
+                    type="button"
+                    onClick={() => setEdWorshipUrl('')}
+                    className="text-xs text-red-600 hover:underline px-1"
+                  >
+                    Remove song
+                  </button>
+                )}
+              </div>
+              {librarySongs.length > 0 && (
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const picked = librarySongs.find((s) => s.id === e.target.value);
+                    if (picked && picked.mediaUrl) {
+                      setEdWorshipUrl(picked.mediaUrl);
+                      if (!edWorshipTitle.trim()) setEdWorshipTitle(picked.title);
+                    }
+                  }}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-xs"
+                >
+                  <option value="" className="bg-white dark:bg-[#1a1d24]">
+                    Or pick an uploaded song from Library…
+                  </option>
+                  {librarySongs.map((s) => (
+                    <option key={s.id} value={s.id} className="bg-white dark:bg-[#1a1d24]">
+                      {s.title}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <input
+                type="url"
+                value={edWorshipUrl.startsWith('http') ? edWorshipUrl : ''}
+                onChange={(e) => {
+                  const val = e.target.value.trim();
+                  const resolved = resolveMediaLink(val);
+                  setEdWorshipUrl(resolved.mode === 'direct' ? resolved.url : val);
+                }}
+                placeholder="Or paste worship song link (Internet Archive, Drive, Dropbox, YouTube, SoundCloud…)"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-1.5 text-xs focus:border-[var(--accent)] focus:outline-none"
+              />
+              {edWorshipUrl && (
+                <p className="text-[11px] text-emerald-600 dark:text-emerald-400 truncate">
+                  Worship song attached ({edWorshipUrl.startsWith('firestore://') ? 'uploaded audio' : resolveMediaLink(edWorshipUrl).provider})
+                </p>
+              )}
+            </div>
 
             {/* Audio upload / URL + .SRT import */}
             <div className="space-y-2.5 rounded-xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-700 p-3.5">
@@ -689,29 +846,31 @@ export function GuidedPrayerView({
               </select>
             </div>
 
-            {/* 6 Empty Stage Text Inputs */}
+            {/* Stage 2–6 Text Inputs (Stage 1 is now the audio Worship Song above) */}
             <div className="space-y-2.5">
               <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Daily Prayer Text (6 Empty Stage Slots — optional if using .SRT above)
+                Daily Prayer Text (Stages 2–6 — optional if using .SRT above)
               </p>
-              {PRAYER_STAGE_DEFS.map((def, idx) => (
-                <div key={def.id} className="space-y-1">
-                  <label className="block text-[11px] font-medium text-[var(--accent)]">
-                    {def.label} · {def.subtitle}
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={edStageTexts[idx] || ''}
-                    onChange={(e) => {
-                      const next = [...edStageTexts];
-                      next[idx] = e.target.value;
-                      setEdStageTexts(next);
-                    }}
-                    placeholder={`Enter ${def.shortLabel.toLowerCase()} text...`}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a1d24] px-3 py-2 text-xs sm:text-sm focus:border-[var(--accent)] focus:outline-none"
-                  />
-                </div>
-              ))}
+              {PRAYER_STAGE_DEFS.map((def, idx) =>
+                idx === 0 ? null : (
+                  <div key={def.id} className="space-y-1">
+                    <label className="block text-[11px] font-medium text-[var(--accent)]">
+                      {def.label} · {def.subtitle}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={edStageTexts[idx] || ''}
+                      onChange={(e) => {
+                        const next = [...edStageTexts];
+                        next[idx] = e.target.value;
+                        setEdStageTexts(next);
+                      }}
+                      placeholder={`Enter ${def.shortLabel.toLowerCase()} text...`}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a1d24] px-3 py-2 text-xs sm:text-sm focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+                ),
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
@@ -910,7 +1069,46 @@ export function GuidedPrayerView({
                   <p className="text-xs font-semibold uppercase tracking-wider text-[var(--accent)]">
                     {activeDef.label} · {activeDef.subtitle}
                   </p>
-                  {currentStageText ? (
+                  {stageIdx === 0 ? (
+                    resolvedWorshipUrl ? (
+                      <div className="space-y-2.5">
+                        <p className="text-sm font-semibold flex items-center gap-2">
+                          <Music className="h-4 w-4 text-[var(--accent)] shrink-0" />
+                          <span>{prayerItem?.subtitle || 'Opening Worship Song'}</span>
+                        </p>
+                        <audio controls src={resolvedWorshipUrl} className="w-full" preload="metadata" />
+                      </div>
+                    ) : worshipSongLinkInfo?.mode === 'embed' && worshipSongLinkInfo.embedUrl ? (
+                      <div className="space-y-2">
+                        <p className="text-sm font-semibold flex items-center gap-2">
+                          <Music className="h-4 w-4 text-[var(--accent)] shrink-0" />
+                          <span>{prayerItem?.subtitle || 'Opening Worship Song'}</span>
+                        </p>
+                        <div className="w-full h-44 rounded-xl overflow-hidden bg-black">
+                          <iframe
+                            src={worshipSongLinkInfo.embedUrl}
+                            title={prayerItem?.subtitle || 'Opening Worship Song'}
+                            allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+                            className="w-full h-full border-0"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-sm text-slate-500 dark:text-slate-400 space-y-2">
+                        <p>No worship song uploaded for {formatDisplayDate(selectedDate)} yet.</p>
+                        {isOwner && (
+                          <button
+                            type="button"
+                            onClick={openEditor}
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:underline"
+                          >
+                            <Upload className="h-3.5 w-3.5" />
+                            Upload Opening Worship Song
+                          </button>
+                        )}
+                      </div>
+                    )
+                  ) : currentStageText ? (
                     <p className="font-reading-serif text-[17.5px] sm:text-[19px] leading-[1.82] text-[#1f1f1f] dark:text-slate-100 whitespace-pre-wrap">
                       <ScriptureText text={currentStageText} onOpenBibleRef={onOpenBibleRef} />
                     </p>

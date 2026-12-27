@@ -121,6 +121,7 @@ import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { CreatorSection } from './components/CreatorSection';
 import { InAppBrowserHost } from './components/InAppBrowserModal';
+import { WordDictionaryHost } from './components/WordDictionaryHost';
 import { BibleView } from './components/BibleView';
 import { ChatView } from './components/ChatView';
 import { SacredAmbientLayer } from './components/SacredAmbientLayer';
@@ -701,9 +702,18 @@ function RighteousLivingApp() {
       setOfflineRecords(getOfflineRecords());
       showToast('Removed from offline storage.');
     } else {
-      await saveItemOffline(item);
-      setOfflineRecords(getOfflineRecords());
-      showToast('Saved offline for listening without internet.');
+      showToast('Saving offline…');
+      try {
+        const saved = await saveItemOffline(item);
+        setOfflineRecords(getOfflineRecords());
+        showToast(
+          saved.mediaCached
+            ? 'Saved offline! Ready in Saved page.'
+            : 'Saved details offline (tap Play when online for embedded links).',
+        );
+      } catch {
+        showToast('Could not save offline. Please try again.');
+      }
     }
   };
 
@@ -1538,7 +1548,7 @@ function RighteousLivingApp() {
                     </h2>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
                     {todayChannelItems.map((item) => {
                       const normCat = normalizeContentCategory(item.category);
                       const cat = CATEGORY_MAP[normCat];
@@ -1548,34 +1558,27 @@ function RighteousLivingApp() {
                         <button
                           key={item.id}
                           onClick={() => openSession(item)}
-                          className="group text-left rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 overflow-hidden hover:border-[var(--accent)]/60 transition-all"
+                          className="group w-full flex items-center gap-2.5 px-3 py-2.5 text-left hover:bg-slate-50/80 dark:hover:bg-white/[0.03] transition-colors"
                         >
-                          <div className="relative aspect-[16/9] overflow-hidden bg-slate-100 dark:bg-slate-800">
-                            <SafeImage
-                              src={item.coverImageUrl || cat.defaultCover}
-                              alt={item.title}
-                              category={normCat}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                            />
-                            <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
-                            <span className="absolute bottom-2.5 right-3 flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow-sm">
-                              <Play className="h-4 w-4 fill-current ml-0.5" />
-                            </span>
-                            <div className="absolute bottom-2.5 left-3 flex items-center gap-1.5 text-white text-xs font-semibold">
-                              <Icon className="h-3.5 w-3.5" />
-                              <span>{channelLabel}</span>
-                            </div>
-                          </div>
-                          <div className="p-4">
-                            <h3 className="font-display text-sm font-bold truncate">
+                          <SafeImage
+                            src={item.coverImageUrl || cat.defaultCover}
+                            alt={item.title}
+                            category={normCat}
+                            className="h-6 w-6 rounded-md object-cover shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <h3 className="font-display text-xs sm:text-sm font-bold truncate leading-tight">
                               {item.title}
                             </h3>
-                            {item.summary && (
-                              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
-                                {item.summary}
-                              </p>
-                            )}
+                            <p className="flex items-center gap-1 text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              <Icon className="h-3 w-3 text-[var(--accent)] shrink-0" />
+                              <span className="truncate">{channelLabel}</span>
+                              {item.durationSec > 0 && <span>· {formatTime(item.durationSec)}</span>}
+                            </p>
                           </div>
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]">
+                            <Play className="h-3 w-3 fill-current ml-0.5" />
+                          </span>
                         </button>
                       );
                     })}
@@ -1683,121 +1686,96 @@ function RighteousLivingApp() {
                 ))}
               </div>
 
-              {/* Grid of Content Cards */}
+              {/* Compact List of Content Items */}
               {filteredLibrary.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredLibrary.map((item) => {
                     const cat = CATEGORY_MAP[item.category];
                     const saved = offlineIds.has(item.id);
                     return (
                       <article
                         key={item.id}
-                        className="group rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 overflow-hidden flex flex-col hover:border-[var(--accent)]/60 transition-colors"
+                        className="flex items-center gap-2.5 px-3 py-2.5 hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors"
                       >
                         <button
                           onClick={() => openSession(item)}
-                          className="relative aspect-[16/10] w-full overflow-hidden bg-slate-100 dark:bg-slate-800"
+                          className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
                         >
                           <SafeImage
                             src={item.coverImageUrl || cat.defaultCover}
                             alt={item.title}
                             category={item.category}
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            className="h-6 w-6 rounded-md object-cover shrink-0"
                           />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent" />
-                          <span className="absolute bottom-3 right-3 flex h-10 w-10 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow-sm group-hover:scale-105 transition-transform">
-                            <Play className="h-4 w-4 fill-current ml-0.5" />
-                          </span>
-                          {item.durationSec > 0 && (
-                            <span className="absolute bottom-3 left-3 text-[11px] font-mono tabular-nums text-white bg-black/45 backdrop-blur-sm px-2.5 py-1 rounded-full">
-                              {formatTime(item.durationSec)}
-                            </span>
-                          )}
+                          <div className="min-w-0 flex-1">
+                            <h3 className="font-display text-xs sm:text-sm font-semibold leading-tight truncate hover:text-[var(--accent)] transition-colors">
+                              {item.title}
+                            </h3>
+                            <p className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              <span className="text-[var(--accent)] font-medium">{cat.shortLabel}</span>
+                              <span> · {item.publishDate}</span>
+                              {item.durationSec > 0 && <span> · {formatTime(item.durationSec)}</span>}
+                            </p>
+                          </div>
                         </button>
 
-                        <div className="p-5 flex-1 flex flex-col justify-between gap-4">
-                          <div>
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
-                              <span className="text-[var(--accent)] font-medium">{cat.shortLabel}</span>
-                              <span> · </span>
-                              <span>{item.publishDate}</span>
-                              {item.cues && item.cues.length > 0 && (
-                                <>
-                                  <span> · </span>
-                                  <span>{item.cues.length} synced lines</span>
-                                </>
-                              )}
-                            </p>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            onClick={() => openSession(item)}
+                            className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]"
+                            aria-label={`Play ${item.title}`}
+                            title="Play"
+                          >
+                            <Play className="h-3 w-3 fill-current ml-0.5" />
+                          </button>
+                          <button
+                            onClick={() => void handleToggleOffline(item)}
+                            className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                              saved ? 'text-[var(--accent)] bg-[var(--surface-tint)]' : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                            aria-label={saved ? 'Remove offline copy' : 'Save offline'}
+                            title={saved ? 'Saved offline' : 'Save offline'}
+                          >
+                            {saved ? <CheckCircle2 className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+                          </button>
+                          {isFirestoreMediaUrl(item.downloadUrl) ? (
                             <button
-                              onClick={() => openSession(item)}
-                              className="mt-1.5 text-left block w-full"
+                              onClick={() => {
+                                if (!item.downloadUrl) return;
+                                showToast('Preparing download...');
+                                void loadFirestoreMediaBlob(item.downloadUrl, item.mimeType)
+                                  .then(({ blob }) => triggerBlobDownload(blob, item.fileName || item.title))
+                                  .catch(() => showToast('Could not download file.'));
+                              }}
+                              className="flex h-7 w-7 items-center justify-center rounded-full text-slate-500 hover:text-[var(--accent)] hover:bg-slate-100 dark:hover:bg-slate-800"
+                              title="Download file"
+                              aria-label="Download file"
                             >
-                              <h3 className="font-display text-base font-semibold leading-snug line-clamp-2 hover:text-[var(--accent)] transition-colors">
-                                {item.title}
-                              </h3>
+                              <Download className="h-3.5 w-3.5" />
                             </button>
-                            {item.scriptureRef && (
-                              <p className="mt-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-                                <ScriptureText text={item.scriptureRef} onOpenBibleRef={openBibleRef} />
-                              </p>
-                            )}
-                            {item.summary && (
-                              <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400 line-clamp-2">
-                                <ScriptureText text={item.summary} onOpenBibleRef={openBibleRef} />
-                              </p>
-                            )}
-                          </div>
-
-                          <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800">
-                            <button
-                              onClick={() => void handleToggleOffline(item)}
-                              className={`inline-flex items-center gap-1.5 text-xs font-medium transition-colors ${
-                                saved ? 'text-[var(--accent)]' : 'text-slate-500 hover:text-[#1f1f1f] dark:hover:text-white'
-                              }`}
+                          ) : item.downloadUrl && isValidSafeHref(item.downloadUrl) ? (
+                            <a
+                              href={resolveMediaUrl(item.downloadUrl, prefs.backendBaseUrl)}
+                              download={item.fileName || undefined}
+                              className="flex h-7 w-7 items-center justify-center rounded-full text-slate-500 hover:text-[var(--accent)] hover:bg-slate-100 dark:hover:bg-slate-800"
+                              title="Download file"
+                              aria-label="Download file"
                             >
-                              {saved ? <CheckCircle2 className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
-                              {saved ? 'Saved offline' : 'Save offline'}
-                            </button>
-                            <div className="flex items-center gap-2">
-                              {isFirestoreMediaUrl(item.downloadUrl) ? (
-                                <button
-                                  onClick={() => {
-                                    if (!item.downloadUrl) return;
-                                    showToast('Preparing download...');
-                                    void loadFirestoreMediaBlob(item.downloadUrl, item.mimeType)
-                                      .then(({ blob }) => triggerBlobDownload(blob, item.fileName || item.title))
-                                      .catch(() => showToast('Could not download file.'));
-                                  }}
-                                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[var(--accent)]"
-                                  title="Download file"
-                                >
-                                  <Download className="h-3.5 w-3.5" />
-                                  File
-                                </button>
-                              ) : item.downloadUrl && isValidSafeHref(item.downloadUrl) ? (
-                                <a
-                                  href={resolveMediaUrl(item.downloadUrl, prefs.backendBaseUrl)}
-                                  download={item.fileName || undefined}
-                                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[var(--accent)]"
-                                  title="Download file"
-                                >
-                                  <Download className="h-3.5 w-3.5" />
-                                  File
-                                </a>
-                              ) : null}
-                              <button
-                                onClick={() => void handleToggleBookmark(item)}
-                                className="p-1 text-slate-500 hover:text-[var(--accent)]"
-                                aria-label="Bookmark"
-                              >
-                                {bookmarks[item.id] ? (
-                                  <BookmarkCheck className="h-4 w-4 text-[var(--accent)]" />
-                                ) : (
-                                  <Bookmark className="h-4 w-4" />
-                                )}
-                              </button>
-                            </div>
-                          </div>
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          ) : null}
+                          <button
+                            onClick={() => void handleToggleBookmark(item)}
+                            className="flex h-7 w-7 items-center justify-center rounded-full text-slate-500 hover:text-[var(--accent)] hover:bg-slate-100 dark:hover:bg-slate-800"
+                            aria-label="Bookmark"
+                            title="Bookmark"
+                          >
+                            {bookmarks[item.id] ? (
+                              <BookmarkCheck className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            ) : (
+                              <Bookmark className="h-3.5 w-3.5" />
+                            )}
+                          </button>
                         </div>
                       </article>
                     );
@@ -1912,32 +1890,32 @@ function RighteousLivingApp() {
                     {offlineRecords.map((rec) => {
                       const cat = CATEGORY_MAP[rec.item.category];
                       return (
-                        <div key={rec.item.id} className="flex items-center gap-4 p-4">
+                        <div key={rec.item.id} className="flex items-center gap-2.5 px-3 py-2.5">
                           <SafeImage
                             src={rec.item.coverImageUrl || cat.defaultCover}
                             alt={rec.item.title}
                             category={rec.item.category}
-                            className="h-14 w-20 rounded-xl object-cover shrink-0"
+                            className="h-6 w-6 rounded-md object-cover shrink-0"
                           />
                           <div className="min-w-0 flex-1">
-                            <p className="text-xs text-slate-500">
+                            <h3 className="text-xs sm:text-sm font-semibold truncate leading-tight">{rec.item.title}</h3>
+                            <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">
                               {cat.shortLabel} · {formatBytes(rec.sizeBytes) || 'Saved'}
                             </p>
-                            <h3 className="font-medium truncate">{rec.item.title}</h3>
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               onClick={() => openSession(rec.item)}
-                              className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)]"
+                              className="rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)]"
                             >
                               Play
                             </button>
                             <button
                               onClick={() => void handleToggleOffline(rec.item)}
-                              className="p-2 text-slate-400 hover:text-red-500 transition-colors"
+                              className="p-1.5 text-slate-400 hover:text-red-500 transition-colors"
                               aria-label="Remove offline copy"
                             >
-                              <Trash2 className="h-4 w-4" />
+                              <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </div>
                         </div>
@@ -1957,20 +1935,20 @@ function RighteousLivingApp() {
                     {bookmarkedItems.map((item) => {
                       const cat = CATEGORY_MAP[item.category];
                       return (
-                        <div key={item.id} className="flex items-center gap-4 p-4">
+                        <div key={item.id} className="flex items-center gap-2.5 px-3 py-2.5">
                           <SafeImage
                             src={item.coverImageUrl || cat.defaultCover}
                             alt={item.title}
                             category={item.category}
-                            className="h-14 w-20 rounded-xl object-cover shrink-0"
+                            className="h-6 w-6 rounded-md object-cover shrink-0"
                           />
                           <div className="min-w-0 flex-1">
-                            <p className="text-xs text-slate-500">{cat.shortLabel} · {item.publishDate}</p>
-                            <h3 className="font-medium truncate">{item.title}</h3>
+                            <h3 className="text-xs sm:text-sm font-semibold truncate leading-tight">{item.title}</h3>
+                            <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">{cat.shortLabel} · {item.publishDate}</p>
                           </div>
                           <button
                             onClick={() => openSession(item)}
-                            className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)]"
+                            className="rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)]"
                           >
                             Open
                           </button>
@@ -2191,6 +2169,7 @@ export default function App() {
     <ErrorBoundary>
       <RighteousLivingApp />
       <InAppBrowserHost />
+      <WordDictionaryHost />
     </ErrorBoundary>
   );
 }

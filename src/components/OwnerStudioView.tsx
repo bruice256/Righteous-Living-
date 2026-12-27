@@ -65,6 +65,7 @@ import {
   probeMediaDuration,
   uploadMediaToFirestore,
 } from '../lib/firestoreMedia';
+import { resolveMediaLink } from '../lib/mediaLinkResolver';
 import { AuthPanel } from './AuthPanel';
 import { SafeImage } from './SafeImage';
 import { OwnerBroadcastsTab } from './OwnerBroadcastsTab';
@@ -766,65 +767,60 @@ export function OwnerStudioView({
                 const cat = CATEGORY_MAP[normalizeContentCategory(item.category)];
                 const onToday = Boolean(item.showOnToday) && isTodayEligibleCategory(item.category);
                 return (
-                  <div key={item.id} className="flex flex-col sm:flex-row sm:items-center gap-4 p-4 hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors">
+                  <div key={item.id} className="flex items-center gap-2.5 px-3 py-2.5 hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors">
                     <SafeImage
                       src={item.coverImageUrl || cat.defaultCover}
                       alt={item.title}
                       category={item.category}
-                      className="h-16 w-24 rounded-xl object-cover shrink-0"
+                      className="h-6 w-6 rounded-md object-cover shrink-0"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <h3 className="text-xs sm:text-sm font-semibold truncate leading-tight">{item.title}</h3>
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400">
                         <span className="font-medium text-[var(--accent)]">{cat.shortLabel}</span>
                         <span>·</span>
                         <span>{item.publishDate}</span>
                         <span>·</span>
-                        <span>{item.mediaUrl ? 'File uploaded' : 'Text only'}</span>
-                        <span>·</span>
-                        <span>{item.cues?.length || 0} cues</span>
+                        <span>{item.mediaUrl ? 'Media' : 'Text'}</span>
                         {onToday && (
                           <>
                             <span>·</span>
                             <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-medium">
-                              <Star className="h-3 w-3 fill-current" /> On Today
+                              <Star className="h-2.5 w-2.5 fill-current" /> Today
                             </span>
                           </>
                         )}
                       </div>
-                      <h3 className="mt-0.5 font-medium truncate">{item.title}</h3>
-                      {item.scriptureRef && (
-                        <p className="text-xs text-slate-500 truncate">{item.scriptureRef}</p>
-                      )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         onClick={() => void onTogglePublish(item)}
-                        className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium transition-colors ${
                           item.published
                             ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                         }`}
                         title={item.published ? 'Click to unpublish' : 'Click to publish'}
                       >
-                        {item.published ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                        {item.published ? 'Live' : 'Draft'}
+                        {item.published ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                        <span className="hidden sm:inline">{item.published ? 'Live' : 'Draft'}</span>
                       </button>
                       <button
                         onClick={() => startEdit(item)}
-                        className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        className="flex h-7 w-7 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                         title="Edit & sync"
                         aria-label={`Edit ${item.title}`}
                       >
-                        <Edit3 className="h-4 w-4" />
+                        <Edit3 className="h-3.5 w-3.5" />
                       </button>
                       <button
                         onClick={() => void onDeleteItem(item)}
-                        className="flex h-9 w-9 items-center justify-center rounded-full text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
                         title="Delete item"
                         aria-label={`Delete ${item.title}`}
                       >
-                        <Trash2 className="h-4 w-4" />
+                        <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
@@ -1129,33 +1125,41 @@ export function OwnerStudioView({
 
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                    Or Paste Direct Media URL (HTTPS — works everywhere in APK)
+                    Or Paste Media Link (Internet Archive, Google Drive, Dropbox, GitHub, YouTube, Vimeo, SoundCloud, Spotify, Radio)
                   </label>
                   <input
                     type="url"
                     value={draft.mediaUrl?.startsWith('http') ? draft.mediaUrl : ''}
                     onChange={(e) => {
-                      const val = e.target.value.trim();
-                      setDraft((prev) => {
-                        let inferred = prev.mediaType;
-                        if (/\.(mp4|webm|mov)(\?|$)/i.test(val)) inferred = 'video';
-                        else if (/\.(pdf|epub|txt)(\?|$)/i.test(val)) inferred = 'document';
-                        else if (/\.(mp3|m4a|wav|ogg|aac|flac)(\?|$)/i.test(val)) inferred = 'audio';
-                        return {
-                          ...prev,
-                          mediaUrl: val,
-                          downloadUrl: val,
-                          mediaType: val ? inferred : prev.mediaType,
-                          fileName: val ? val.split('/').pop()?.split('?')[0] || 'media' : '',
-                        };
-                      });
+                      const rawVal = e.target.value.trim();
+                      const resolved = resolveMediaLink(rawVal);
+                      const finalUrl = resolved.mode === 'direct' ? resolved.url : rawVal;
+                      setDraft((prev) => ({
+                        ...prev,
+                        mediaUrl: finalUrl,
+                        downloadUrl: resolved.url || finalUrl,
+                        mediaType: resolved.inferredMediaType || prev.mediaType,
+                        fileName: finalUrl ? finalUrl.split('/').pop()?.split('?')[0]?.slice(0, 120) || resolved.provider : '',
+                      }));
                     }}
-                    placeholder="https://example.com/audio.mp3 or video.mp4 or guide.pdf"
+                    placeholder="https://... (auto-converts Google Drive, Dropbox, GitHub, YouTube, SoundCloud, Spotify, etc.)"
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none"
                   />
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Direct HTTPS links (e.g., Archive.org, Firebase Storage, Cloudflare R2) stream instantly inside the standalone Android APK without configuring a backend URL.
-                  </p>
+                  {(() => {
+                    const info = draft.mediaUrl?.startsWith('http') ? resolveMediaLink(draft.mediaUrl) : null;
+                    if (!info?.note) {
+                      return (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Google Drive, Dropbox, GitHub, YouTube, Vimeo, SoundCloud, Spotify, Internet Archive, and direct radio links are converted automatically for in-app playback.
+                        </p>
+                      );
+                    }
+                    return (
+                      <p className={`text-[11px] font-medium ${info.mode === 'mega' ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                        {info.provider}: {info.note}
+                      </p>
+                    );
+                  })()}
                 </div>
 
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">

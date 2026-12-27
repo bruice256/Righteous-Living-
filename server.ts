@@ -3,6 +3,8 @@ import type { Request, Response, NextFunction } from 'express';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import dns from 'dns/promises';
+import net from 'net';
 import multer from 'multer';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import JSZip from 'jszip';
@@ -455,6 +457,190 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
     } catch (err) {
       console.error('Export Android kit error:', err instanceof Error ? err.message : String(err));
       res.status(500).json({ error: 'Failed to generate offline Android APK project kit.' });
+    }
+  });
+
+  // ---------- Safe SSRF-guarded helpers for In-App Browser & Offline Media ----------
+  const isPrivateIp = (ip: string): boolean => {
+    if (net.isIPv4(ip)) {
+      const [a, b] = ip.split('.').map(Number);
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+      return false;
+    }
+    if (net.isIPv6(ip)) {
+      const lower = ip.toLowerCase();
+      if (lower === '::1' || lower === '::' || lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80')) {
+        return true;
+      }
+      if (lower.startsWith('::ffff:')) {
+        return isPrivateIp(lower.slice(7));
+      }
+    }
+    return false;
+  };
+
+  const assertSafePublicUrl = async (rawUrl: string): Promise<URL> => {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('Only http and https URLs are allowed.');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+      throw new Error('Blocked internal host.');
+    }
+    if (net.isIP(host)) {
+      if (isPrivateIp(host)) throw new Error('Blocked private IP address.');
+      return parsed;
+    }
+    const records = await dns.lookup(host, { all: true });
+    if (!records.length) throw new Error('Could not resolve host.');
+    for (const rec of records) {
+      if (isPrivateIp(rec.address)) {
+        throw new Error('Blocked private network address.');
+      }
+    }
+    return parsed;
+  };
+
+  const fetchSafeFollowingRedirects = async (initialUrl: string, maxRedirects = 5): Promise<{ resp: globalThis.Response; finalUrl: string }> => {
+    let current = initialUrl;
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      await assertSafePublicUrl(current);
+      const resp = await fetch(current, {
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+          Accept: '*/*',
+        },
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers.get('location');
+        if (!loc) return { resp, finalUrl: current };
+        current = new URL(loc, current).href;
+        continue;
+      }
+      return { resp, finalUrl: current };
+    }
+    throw new Error('Too many redirects.');
+  };
+
+  // Stream public media/files cleanly with CORS for Save Offline & in-app downloads
+  app.get('/api/media-proxy', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Missing url parameter.' });
+      return;
+    }
+    try {
+      const { resp } = await fetchSafeFollowingRedirects(rawUrl);
+      if (!resp.ok) {
+        res.status(resp.status).send('Could not fetch requested file.');
+        return;
+      }
+      const contentType = resp.headers.get('content-type') || 'application/octet-stream';
+      const contentLen = resp.headers.get('content-length');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Content-Type', contentType);
+      if (contentLen) res.setHeader('Content-Length', contentLen);
+      if (req.query.download === '1') {
+        const fileName = path.basename(new URL(rawUrl).pathname || 'download').replace(/[^a-zA-Z0-9._-]/g, '_') || 'download';
+        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      }
+      const arrayBuf = await resp.arrayBuffer();
+      if (arrayBuf.byteLength > 80 * 1024 * 1024) {
+        res.status(413).send('File exceeds 80 MB proxy limit.');
+        return;
+      }
+      res.send(Buffer.from(arrayBuf));
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Proxy fetch failed.' });
+    }
+  });
+
+  // Self-sufficient in-app browser HTML proxy (keeps GRN, Digital Bible Society & downloads inside the app)
+  app.get('/api/browser-proxy', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      res.status(400).send('Missing url parameter.');
+      return;
+    }
+    try {
+      const { resp, finalUrl } = await fetchSafeFollowingRedirects(rawUrl);
+      const contentType = resp.headers.get('content-type') || '';
+
+      if (!contentType.toLowerCase().includes('text/html')) {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        if (contentType) res.setHeader('Content-Type', contentType);
+        const buf = Buffer.from(await resp.arrayBuffer());
+        res.status(resp.status).send(buf);
+        return;
+      }
+
+      let html = await resp.text();
+      const safeBase = finalUrl.replace(/"/g, '&quot;');
+      const injected = `
+<base href="${safeBase}" target="_self" />
+<script>
+(function(){
+  var BASE = ${JSON.stringify(finalUrl)};
+  var DOWNLOAD_RE = /\\.(mp3|m4a|wav|ogg|aac|flac|opus|mp4|m4v|webm|mov|mkv|3gp|pdf|epub|zip|doc|docx|txt|srt|vtt|lrc)(\\?|#|$)/i;
+  function abs(u){ try { return new URL(u, BASE).href; } catch(e){ return ''; } }
+  function sendNav(u){ if (!u) return; window.parent.postMessage({ type: 'RL_BROWSER_NAV', url: u }, '*'); }
+  function sendDownload(u, name){ if (!u) return; window.parent.postMessage({ type: 'RL_BROWSER_DOWNLOAD', url: u, filename: name || '' }, '*'); }
+  var origOpen = window.open;
+  window.open = function(u){ if (u) { sendNav(abs(u)); } return null; };
+  document.addEventListener('click', function(ev){
+    var el = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (!el) return;
+    var raw = el.getAttribute('href') || '';
+    if (!raw || raw.charAt(0) === '#' || /^javascript:/i.test(raw) || /^mailto:/i.test(raw) || /^tel:/i.test(raw)) return;
+    var full = abs(raw);
+    if (!full || !/^https?:\\/\\//i.test(full)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (el.hasAttribute('download') || DOWNLOAD_RE.test(full)) {
+      sendDownload(full, el.getAttribute('download') || (full.split('/').pop() || '').split('?')[0]);
+    } else {
+      sendNav(full);
+    }
+  }, true);
+  document.addEventListener('submit', function(ev){
+    var form = ev.target;
+    if (!form || !form.tagName || form.tagName.toLowerCase() !== 'form') return;
+    var method = (form.getAttribute('method') || 'get').toLowerCase();
+    if (method !== 'get') return;
+    ev.preventDefault();
+    try {
+      var action = abs(form.getAttribute('action') || BASE);
+      var url = new URL(action);
+      var fd = new FormData(form);
+      fd.forEach(function(v, k){ if (typeof v === 'string') url.searchParams.set(k, v); });
+      sendNav(url.href);
+    } catch(e){}
+  }, true);
+})();
+</script>`;
+
+      // Strip restrictive CSP meta tags that block our navigation bridge
+      html = html.replace(/<meta[^>]+http-equiv=["']?content-security-policy["']?[^>]*>/gi, '');
+      if (/<head[^>]*>/i.test(html)) {
+        html = html.replace(/<head([^>]*)>/i, `<head$1>${injected}`);
+      } else {
+        html = `${injected}${html}`;
+      }
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.removeHeader('X-Frame-Options');
+      res.removeHeader('Content-Security-Policy');
+      res.status(resp.status).send(html);
+    } catch (err) {
+      res.status(502).send(
+        `<!doctype html><html><body style="font-family:sans-serif;padding:24px;color:#334155;"><h3>Could not open this page in proxy mode</h3><p>${String(err instanceof Error ? err.message : 'Network error').replace(/</g, '&lt;')}</p><p>Tap <strong>Direct</strong> in the top bar to load it directly.</p></body></html>`,
+      );
     }
   });
 

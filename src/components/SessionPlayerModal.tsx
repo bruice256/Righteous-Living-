@@ -65,6 +65,9 @@ import { SafeImage } from './SafeImage';
 import { ScriptureText } from './ScriptureText';
 import type { BibleRefTarget } from '../lib/bibleRefParser';
 import { buildPhraseSegments, findActivePhraseIndex } from '../lib/phraseHighlight';
+import { getOfflineMediaBlob } from '../lib/offlineCache';
+import { resolveMediaLink } from '../lib/mediaLinkResolver';
+import { openInAppBrowser } from './InAppBrowserModal';
 import {
   FloatingPiPFrame,
   clampPiPRect,
@@ -152,6 +155,31 @@ export function SessionPlayerModal({
   const [chunkBlobUrl, setChunkBlobUrl] = useState('');
   const [chunkBlob, setChunkBlob] = useState<Blob | null>(null);
   const [chunkLoadingPct, setChunkLoadingPct] = useState<number | null>(null);
+  const [offlineBlobUrl, setOfflineBlobUrl] = useState('');
+
+  // Resolve smart link info (Google Drive, Dropbox, GitHub, YouTube, Vimeo, SoundCloud, Spotify, MEGA, etc.)
+  const linkInfo = useMemo(() => {
+    if (isChunkedMedia) return null;
+    const raw = resolveMediaUrl(item.mediaUrl, prefs.backendBaseUrl);
+    return resolveMediaLink(raw);
+  }, [isChunkedMedia, item.mediaUrl, prefs.backendBaseUrl]);
+
+  // Check IndexedDB offline cache for external HTTPS sessions saved offline
+  useEffect(() => {
+    let active = true;
+    let createdUrl = '';
+    setOfflineBlobUrl('');
+    if (isChunkedMedia || !item.id) return;
+    void getOfflineMediaBlob(item.id).then((blob) => {
+      if (!active || !blob || blob.size === 0) return;
+      createdUrl = URL.createObjectURL(blob);
+      setOfflineBlobUrl(createdUrl);
+    });
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [isChunkedMedia, item.id]);
 
   useEffect(() => {
     let active = true;
@@ -185,23 +213,30 @@ export function SessionPlayerModal({
 
   const resolvedMediaUrl = useMemo(() => {
     if (isChunkedMedia) return chunkBlobUrl;
-    return resolveMediaUrl(item.mediaUrl, prefs.backendBaseUrl);
-  }, [isChunkedMedia, chunkBlobUrl, item.mediaUrl, prefs.backendBaseUrl]);
+    if (offlineBlobUrl) return offlineBlobUrl;
+    return linkInfo?.url || resolveMediaUrl(item.mediaUrl, prefs.backendBaseUrl);
+  }, [isChunkedMedia, chunkBlobUrl, offlineBlobUrl, linkInfo, item.mediaUrl, prefs.backendBaseUrl]);
 
   const resolvedDownloadUrl = useMemo(() => {
     if (isChunkedMedia) return chunkBlobUrl;
+    if (offlineBlobUrl) return offlineBlobUrl;
     return resolveMediaUrl(item.downloadUrl, prefs.backendBaseUrl);
-  }, [isChunkedMedia, chunkBlobUrl, item.downloadUrl, prefs.backendBaseUrl]);
+  }, [isChunkedMedia, chunkBlobUrl, offlineBlobUrl, item.downloadUrl, prefs.backendBaseUrl]);
+
+  const isEmbedMode = Boolean(!isChunkedMedia && !offlineBlobUrl && linkInfo?.mode === 'embed' && linkInfo.embedUrl);
+  const isBrowserOnlyLink = Boolean(!isChunkedMedia && !offlineBlobUrl && (linkInfo?.mode === 'mega' || linkInfo?.mode === 'browser'));
 
   const hasRealMedia = Boolean(
     isChunkedMedia
       ? chunkBlobUrl
-      : resolvedMediaUrl && isValidSafeHref(resolvedMediaUrl),
+      : offlineBlobUrl
+        ? true
+        : !isEmbedMode && !isBrowserOnlyLink && resolvedMediaUrl && isValidSafeHref(resolvedMediaUrl),
   );
   const isVideo = item.mediaType === 'video' && hasRealMedia;
   const isAudio = item.mediaType === 'audio' && hasRealMedia;
   const isDocument = item.mediaType === 'document';
-  const isTemplatePreview = !hasRealMedia && !isChunkedMedia && !isDocument && cues.length > 0;
+  const isTemplatePreview = !hasRealMedia && !isEmbedMode && !isBrowserOnlyLink && !isChunkedMedia && !isDocument && cues.length > 0;
 
   const estimatedDuration = useMemo(() => {
     if (item.durationSec > 0) return item.durationSec;
@@ -975,6 +1010,42 @@ export function SessionPlayerModal({
                           }}
                           className="w-full max-w-full rounded-2xl bg-black/90 overflow-hidden shadow-sm lg:!max-h-[62vh]"
                         />
+                      </div>
+                    ) : isEmbedMode && linkInfo?.embedUrl ? (
+                      <div className="space-y-2">
+                        <div className={`relative w-full overflow-hidden rounded-2xl bg-black shadow-sm ${item.mediaType === 'audio' ? 'h-44' : 'aspect-video'}`}>
+                          <iframe
+                            src={linkInfo.embedUrl}
+                            title={item.title}
+                            allow="autoplay; fullscreen; picture-in-picture; clipboard-write; encrypted-media"
+                            sandbox="allow-scripts allow-same-origin allow-forms allow-presentation allow-popups"
+                            className="h-full w-full border-0"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-1">
+                          <span>Playing from {linkInfo.provider}</span>
+                          <button
+                            type="button"
+                            onClick={() => openInAppBrowser(linkInfo.originalUrl, item.title)}
+                            className="text-[var(--accent)] font-medium hover:underline"
+                          >
+                            Open full view
+                          </button>
+                        </div>
+                      </div>
+                    ) : isBrowserOnlyLink && linkInfo?.originalUrl ? (
+                      <div className="rounded-2xl bg-[var(--surface-tint)] p-4 space-y-2.5 text-center">
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          {linkInfo.note || `This ${linkInfo.provider} link opens directly inside the In-App Browser.`}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => openInAppBrowser(linkInfo.originalUrl, item.title)}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-medium text-[var(--accent-fg)]"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Play inside In-App Browser
+                        </button>
                       </div>
                     ) : (
                       <>

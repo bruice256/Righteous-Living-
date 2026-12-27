@@ -593,28 +593,89 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
       return;
     }
     try {
-      const { resp } = await fetchSafeFollowingRedirects(rawUrl);
-      if (!resp.ok) {
-        res.status(resp.status).send('Could not fetch requested file.');
+      let current = rawUrl;
+      const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+      let resp: globalThis.Response | null = null;
+
+      for (let hop = 0; hop <= 6; hop++) {
+        await assertSafePublicUrl(current);
+        const headers: Record<string, string> = {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: '*/*',
+        };
+        if (rangeHeader) headers.Range = rangeHeader;
+        const r = await fetch(current, { redirect: 'manual', headers });
+        if (r.status >= 300 && r.status < 400) {
+          const loc = r.headers.get('location');
+          if (!loc) {
+            resp = r;
+            break;
+          }
+          current = new URL(loc, current).href;
+          continue;
+        }
+        resp = r;
+        break;
+      }
+
+      if (!resp || !resp.ok) {
+        res.status(resp?.status || 502).send('Could not fetch requested file.');
         return;
       }
+
       const contentType = resp.headers.get('content-type') || 'application/octet-stream';
       const contentLen = resp.headers.get('content-length');
+      const contentRange = resp.headers.get('content-range');
+      const acceptRanges = resp.headers.get('accept-ranges');
+
+      // If Google Drive returns an HTML virus-scan confirmation page, extract the confirm link once
+      if (contentType.toLowerCase().includes('text/html') && /drive\.google\.com|googleusercontent\.com/i.test(current)) {
+        const html = await resp.text();
+        const confirmMatch = html.match(/href="([^"]*confirm=[^"]+)"/i) || html.match(/action="([^"]*drive\.usercontent\.google\.com[^"]+)"/i);
+        if (confirmMatch) {
+          const nextUrl = new URL(confirmMatch[1].replace(/&amp;/g, '&'), current).href;
+          await assertSafePublicUrl(nextUrl);
+          const headers: Record<string, string> = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Accept: '*/*',
+          };
+          if (rangeHeader) headers.Range = rangeHeader;
+          resp = await fetch(nextUrl, { headers });
+        } else {
+          res.status(415).json({ error: 'Upstream returned a webpage instead of a direct media stream.' });
+          return;
+        }
+      }
+
+      const finalContentType = resp.headers.get('content-type') || contentType;
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Type', finalContentType);
+      res.setHeader('Accept-Ranges', acceptRanges || 'bytes');
       if (contentLen) res.setHeader('Content-Length', contentLen);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
       if (req.query.download === '1') {
         const fileName = path.basename(new URL(rawUrl).pathname || 'download').replace(/[^a-zA-Z0-9._-]/g, '_') || 'download';
         res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
       }
-      const arrayBuf = await resp.arrayBuffer();
-      if (arrayBuf.byteLength > 80 * 1024 * 1024) {
-        res.status(413).send('File exceeds 80 MB proxy limit.');
-        return;
+
+      res.status(resp.status);
+      if (resp.body) {
+        const { Readable } = await import('stream');
+        const nodeStream = Readable.fromWeb(resp.body as unknown as import('stream/web').ReadableStream);
+        nodeStream.on('error', () => {
+          if (!res.headersSent) res.status(502).end();
+          else res.end();
+        });
+        req.on('close', () => nodeStream.destroy());
+        nodeStream.pipe(res);
+      } else {
+        const arrayBuf = await resp.arrayBuffer();
+        res.send(Buffer.from(arrayBuf));
       }
-      res.send(Buffer.from(arrayBuf));
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : 'Proxy fetch failed.' });
+      if (!res.headersSent) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Proxy fetch failed.' });
+      }
     }
   });
 
@@ -649,11 +710,12 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
         messages?: { role: 'user' | 'model'; text: string }[];
         systemInstruction?: string;
         thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
+        speedMode?: 'instant' | 'deep';
       };
       const messages = Array.isArray(body.messages) ? body.messages : [];
       const cleanMessages = messages
         .filter((m) => m && typeof m.text === 'string' && m.text.trim())
-        .slice(-24);
+        .slice(-20);
       if (cleanMessages.length === 0) {
         res.status(400).json({ error: 'Message text is required.' });
         return;
@@ -664,10 +726,11 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
           ? body.systemInstruction.trim().slice(0, 2000)
           : 'You are a brilliant, warm, crystal-clear AI assistant built into Righteous Living. Answer any question in the world accurately, clearly, and helpfully using clean Markdown formatting.';
 
+      // Default to ultra-fast gemini-3.5-flash-lite (<1s first token); use gemini-helium only when deep reasoning is chosen
+      const useDeep = body.speedMode === 'deep';
+      const modelId = useDeep ? 'gemini-helium' : 'gemini-3.5-flash-lite';
       const allowedLevels = new Set(['minimal', 'low', 'medium', 'high']);
-      const thinkingLevel = allowedLevels.has(body.thinkingLevel || '')
-        ? body.thinkingLevel
-        : 'low';
+      const thinkingLevel = useDeep && allowedLevels.has(body.thinkingLevel || '') ? body.thinkingLevel : undefined;
 
       const replayInput = cleanMessages.map((m) =>
         m.role === 'model'
@@ -678,24 +741,39 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
       res.flushHeaders?.();
+      res.write(': connected\n\n');
 
-      const stream = await geminiAi.interactions.create({
-        model: 'gemini-helium',
-        input: replayInput.length === 1 ? cleanMessages[0].text.slice(0, 12000) : replayInput,
-        system_instruction: systemInstruction,
-        generation_config: { thinking_level: thinkingLevel },
-        stream: true,
-        store: false,
-      });
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded) res.write(': ping\n\n');
+      }, 4000);
 
-      for await (const event of stream) {
-        if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
-          res.write(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`);
+      try {
+        const stream = await geminiAi.interactions.create({
+          model: modelId,
+          input: replayInput.length === 1 ? cleanMessages[0].text.slice(0, 12000) : replayInput,
+          system_instruction: systemInstruction,
+          ...(thinkingLevel ? { generation_config: { thinking_level: thinkingLevel } } : {}),
+          stream: true,
+          store: false,
+        });
+
+        let sentAny = false;
+        for await (const event of stream) {
+          if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+            sentAny = true;
+            res.write(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`);
+          }
         }
+        if (!sentAny) {
+          res.write(`data: ${JSON.stringify({ error: 'No response text was generated. Please try again.' })}\n\n`);
+        }
+        res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+        res.end();
+      } finally {
+        clearInterval(heartbeat);
       }
-      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-      res.end();
     } catch (err) {
       const info = formatGeminiError(err);
       if (!res.headersSent) {
@@ -707,11 +785,28 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
     }
   });
 
+  // Normalize browser/Android audio MIME types for Gemini transcription
+  const normalizeAudioMime = (rawMime: string | undefined, fileName: string | undefined): string => {
+    const m = (rawMime || '').toLowerCase().trim();
+    const ext = (fileName || '').split('.').pop()?.toLowerCase() || '';
+    if (m === 'audio/mpeg' || m === 'audio/mp3' || ext === 'mp3') return 'audio/mp3';
+    if (m === 'audio/x-m4a' || m === 'audio/m4a' || m === 'audio/mp4' || ext === 'm4a') return 'audio/mp4';
+    if (m === 'audio/x-wav' || m === 'audio/wave' || m === 'audio/wav' || ext === 'wav') return 'audio/wav';
+    if (m === 'audio/x-flac' || m === 'audio/flac' || ext === 'flac') return 'audio/flac';
+    if (m === 'audio/ogg' || m === 'audio/opus' || ext === 'ogg' || ext === 'opus') return 'audio/ogg';
+    if (m === 'audio/aac' || m === 'audio/x-aac' || ext === 'aac') return 'audio/aac';
+    if (m.startsWith('audio/webm') || ext === 'webm') return 'audio/webm';
+    if (m.startsWith('video/mp4') || ext === 'mp4') return 'video/mp4';
+    if (m.startsWith('video/webm')) return 'video/webm';
+    if (m.startsWith('audio/') || m.startsWith('video/')) return m.split(';')[0];
+    return 'audio/mp3';
+  };
+
   // Fastest Gemini Audio-to-Text Transcriber (gemini-3.5-transcribe on v1beta)
   app.post('/api/gemini/transcribe', transcribeUpload.single('file'), async (req: Request, res: Response) => {
     try {
       const file = req.file;
-      if (!file) {
+      if (!file || !file.buffer?.length) {
         res.status(400).json({ error: 'Please upload or record an audio file first.' });
         return;
       }
@@ -719,10 +814,7 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
       const speakerLabels = String(req.body?.speakerLabels ?? 'false') === 'true';
       const languageHint = typeof req.body?.language === 'string' ? req.body.language.trim().slice(0, 60) : '';
 
-      const mimeType =
-        file.mimetype && file.mimetype !== 'application/octet-stream'
-          ? file.mimetype
-          : 'audio/mp3';
+      const mimeType = normalizeAudioMime(file.mimetype, file.originalname);
       const base64Data = file.buffer.toString('base64');
 
       const instructions: string[] = ['Transcribe this audio accurately and completely with clean punctuation.'];
@@ -754,19 +846,29 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
         store: false,
       });
 
-      const transcript = (interaction.output_text || '').trim();
+      let transcript = (interaction.output_text || '').trim();
+      if (!transcript && Array.isArray(interaction.steps)) {
+        transcript = interaction.steps
+          .filter((s) => s.type === 'model_output' && Array.isArray((s as { content?: unknown[] }).content))
+          .flatMap((s) => ((s as { content?: { type?: string; text?: string }[] }).content || []))
+          .filter((c) => c?.type === 'text' && typeof c.text === 'string')
+          .map((c) => c.text!)
+          .join('\n')
+          .trim();
+      }
       if (!transcript) {
-        res.status(502).json({ error: 'No speech was detected in this audio file.' });
+        res.status(502).json({ error: 'No clear speech was detected in this audio file. Try a clearer recording or shorter clip.' });
         return;
       }
       res.json({ transcript });
     } catch (err) {
+      console.error('[transcribe] error:', err instanceof Error ? err.message : String(err));
       const info = formatGeminiError(err);
       res.status(info.status).json({ error: info.message });
     }
   });
 
-  // Realistic Gemini Text-to-Speech (gemini-3.8-flash-lite-tts / gemini-3.8-flash-tts on v1beta)
+  // Realistic Gemini Text-to-Speech — returns raw binary audio/wav (33% smaller, zero base64 JSON bloat)
   app.post('/api/gemini/tts', async (req: Request, res: Response) => {
     try {
       const body = req.body as {
@@ -824,14 +926,16 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
 
       const audio = interaction.output_audio;
       if (!audio?.data) {
-        res.status(502).json({ error: 'No audio was returned by the TTS engine.' });
+        res.status(502).json({ error: 'No audio was returned by the TTS engine for this text chunk.' });
         return;
       }
-      res.json({
-        audioBase64: audio.data,
-        mimeType: audio.mime_type || 'audio/wav',
-      });
+      const wavBuf = Buffer.from(audio.data, 'base64');
+      res.setHeader('Content-Type', audio.mime_type || 'audio/wav');
+      res.setHeader('Content-Length', String(wavBuf.byteLength));
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).send(wavBuf);
     } catch (err) {
+      console.error('[tts] error:', err instanceof Error ? err.message : String(err));
       const info = formatGeminiError(err);
       res.status(info.status).json({ error: info.message });
     }
@@ -887,9 +991,8 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
 
       let html = await resp.text();
       const safeBase = finalUrl.replace(/"/g, '&quot;');
-      const desktopViewportMeta = desktopMode
-        ? '<meta name="viewport" content="width=1280, initial-scale=0.35, minimum-scale=0.25, maximum-scale=5, user-scalable=yes" /><style>html{min-width:1024px !important;}body{overflow-x:auto !important;}</style>'
-        : '';
+      const desktopViewportMeta =
+        '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" /><style>html,body{max-width:100% !important;overflow-x:hidden !important;box-sizing:border-box !important;}*,*::before,*::after{box-sizing:border-box;}img,video,iframe,svg,table,pre{max-width:100% !important;}</style>';
 
       const injected = `
 <base href="${safeBase}" target="_self" />

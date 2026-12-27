@@ -29,6 +29,7 @@ interface ChatSession {
 }
 
 type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+type SpeedMode = 'instant' | 'deep';
 
 interface AiChatbotModalProps {
   open: boolean;
@@ -252,6 +253,14 @@ export function AiChatbotModal({ open, onClose, onNotice }: AiChatbotModalProps)
   const [showSettings, setShowSettings] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const [speedMode, setSpeedMode] = useState<SpeedMode>(() => {
+    try {
+      const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') as { speedMode?: SpeedMode };
+      return s.speedMode === 'deep' ? 'deep' : 'instant';
+    } catch {
+      return 'instant';
+    }
+  });
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(() => {
     try {
       const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') as { thinkingLevel?: ThinkingLevel };
@@ -290,11 +299,14 @@ export function AiChatbotModal({ open, onClose, onNotice }: AiChatbotModalProps)
 
   useEffect(() => {
     try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ thinkingLevel, personaId, customPrompt }));
+      localStorage.setItem(
+        SETTINGS_KEY,
+        JSON.stringify({ speedMode, thinkingLevel, personaId, customPrompt }),
+      );
     } catch {
       // ignore
     }
-  }, [thinkingLevel, personaId, customPrompt]);
+  }, [speedMode, thinkingLevel, personaId, customPrompt]);
 
   const activeSession = sessions.find((s) => s.id === activeId) || null;
   const messages = activeSession?.messages || [];
@@ -396,21 +408,61 @@ export function AiChatbotModal({ open, onClose, onNotice }: AiChatbotModalProps)
         body: JSON.stringify({
           messages: nextHistory.map((m) => ({ role: m.role, text: m.text })),
           systemInstruction,
-          thinkingLevel,
+          speedMode,
+          ...(speedMode === 'deep' ? { thinkingLevel } : {}),
         }),
         signal: controller.signal,
       });
 
+      const contentType = res.headers.get('content-type') || '';
+      let assembled = '';
       if (!res.ok) {
-        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || 'Chat request failed.');
+        const rawText = await res.text().catch(() => '');
+        let errMsg = `Chat request failed (${res.status}).`;
+        try {
+          const parsed = JSON.parse(rawText) as { error?: string };
+          if (parsed?.error) errMsg = parsed.error;
+        } catch {
+          if (rawText && rawText.length < 240 && !rawText.trimStart().startsWith('<')) {
+            errMsg = rawText.trim();
+          }
+        }
+        throw new Error(errMsg);
+      }
+
+      if (!contentType.includes('text/event-stream')) {
+        const rawText = await res.text().catch(() => '');
+        try {
+          const parsed = JSON.parse(rawText) as { text?: string; error?: string };
+          if (parsed?.error) throw new Error(parsed.error);
+          if (parsed?.text) {
+            assembled = parsed.text;
+            setSessions((prev) =>
+              prev.map((s) =>
+                s.id === targetId
+                  ? {
+                      ...s,
+                      messages: s.messages.map((m) =>
+                        m.id === modelMsgId ? { ...m, text: assembled } : m,
+                      ),
+                    }
+                  : s,
+              ),
+            );
+            return;
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof Error && parseErr.message && !rawText.trimStart().startsWith('<')) {
+            throw parseErr;
+          }
+        }
+        throw new Error('Unexpected response from server. Please retry.');
       }
 
       const reader = res.body?.getReader();
       if (!reader) throw new Error('Streaming is not available in this browser.');
       const decoder = new TextDecoder();
       let buffer = '';
-      let assembled = '';
 
       while (true) {
         const { value, done } = await reader.read();
@@ -441,6 +493,10 @@ export function AiChatbotModal({ open, onClose, onNotice }: AiChatbotModalProps)
             );
           }
         }
+      }
+
+      if (!assembled.trim()) {
+        throw new Error('No reply received. Tap send to try again.');
       }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
@@ -501,7 +557,8 @@ export function AiChatbotModal({ open, onClose, onNotice }: AiChatbotModalProps)
           <div className="min-w-0">
             <h2 className="font-display text-base font-semibold truncate">Ask Anything AI</h2>
             <p className="text-[11px] text-slate-500 truncate">
-              {PERSONAS.find((p) => p.id === personaId)?.label} · Thinking: {thinkingLevel}
+              {PERSONAS.find((p) => p.id === personaId)?.label} ·{' '}
+              {speedMode === 'instant' ? 'Instant Replies' : `Deep (${thinkingLevel})`}
             </p>
           </div>
         </div>
@@ -621,7 +678,34 @@ export function AiChatbotModal({ open, onClose, onNotice }: AiChatbotModalProps)
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                    Thinking Depth
+                    Response Speed
+                  </label>
+                  <div className="inline-flex w-full rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setSpeedMode('instant')}
+                      className={`flex-1 rounded-lg py-1.5 text-[11px] font-medium ${
+                        speedMode === 'instant' ? 'bg-white dark:bg-[#1a1d24] shadow-sm text-[var(--accent)]' : 'text-slate-500'
+                      }`}
+                    >
+                      Instant (Recommended)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSpeedMode('deep')}
+                      className={`flex-1 rounded-lg py-1.5 text-[11px] font-medium ${
+                        speedMode === 'deep' ? 'bg-white dark:bg-[#1a1d24] shadow-sm text-[var(--accent)]' : 'text-slate-500'
+                      }`}
+                    >
+                      Deep Reasoning
+                    </button>
+                  </div>
+                </div>
+              </div>
+              {speedMode === 'deep' && (
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    Thinking Depth (Deep Reasoning only)
                   </label>
                   <div className="inline-flex w-full rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
                     {(['minimal', 'low', 'medium', 'high'] as ThinkingLevel[]).map((lvl) => (
@@ -638,7 +722,7 @@ export function AiChatbotModal({ open, onClose, onNotice }: AiChatbotModalProps)
                     ))}
                   </div>
                 </div>
-              </div>
+              )}
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">
                   Custom Instructions (optional)

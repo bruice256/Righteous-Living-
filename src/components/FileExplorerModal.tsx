@@ -195,6 +195,7 @@ export function FileExplorerModal({ open, onClose, onNotice }: FileExplorerModal
   const [sortBy, setSortBy] = useState<'name' | 'size' | 'date' | 'type'>('name');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [showHidden, setShowHidden] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<'all' | 'audio' | 'video' | 'docs' | 'image' | 'other'>('all');
 
   // Active in-app file viewer state
   const [viewing, setViewing] = useState<ExplorerEntry | null>(null);
@@ -552,11 +553,42 @@ export function FileExplorerModal({ open, onClose, onNotice }: FileExplorerModal
     return list;
   }, [currentPath]);
 
+  const categoryCounts = useMemo(() => {
+    const counts = { all: 0, audio: 0, video: 0, docs: 0, image: 0, other: 0 };
+    for (const e of entries) {
+      if (e.kind !== 'file') continue;
+      counts.all++;
+      const mode = detectViewerMode(e.name, e.mimeType);
+      if (mode === 'audio') counts.audio++;
+      else if (mode === 'video') counts.video++;
+      else if (mode === 'image') counts.image++;
+      else if (['pdf', 'docx', 'xlsx', 'csv', 'pptx', 'epub', 'text'].includes(mode)) counts.docs++;
+      else counts.other++;
+    }
+    return counts;
+  }, [entries]);
+
   const visibleEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = q
-      ? entries.filter((e) => e.name.toLowerCase().includes(q) || e.fullPath.toLowerCase().includes(q))
-      : entries.filter((e) => e.parentPath === currentPath);
+    let list: ExplorerEntry[];
+    if (categoryFilter !== 'all') {
+      list = entries.filter((e) => {
+        if (e.kind !== 'file') return false;
+        const mode = detectViewerMode(e.name, e.mimeType);
+        if (categoryFilter === 'audio') return mode === 'audio';
+        if (categoryFilter === 'video') return mode === 'video';
+        if (categoryFilter === 'image') return mode === 'image';
+        if (categoryFilter === 'docs') return ['pdf', 'docx', 'xlsx', 'csv', 'pptx', 'epub', 'text'].includes(mode);
+        return mode === 'zip' || mode === 'binary';
+      });
+      if (q) {
+        list = list.filter((e) => e.name.toLowerCase().includes(q) || e.fullPath.toLowerCase().includes(q));
+      }
+    } else if (q) {
+      list = entries.filter((e) => e.name.toLowerCase().includes(q) || e.fullPath.toLowerCase().includes(q));
+    } else {
+      list = entries.filter((e) => e.parentPath === currentPath);
+    }
     const filtered = showHidden ? list : list.filter((e) => !e.name.startsWith('.'));
     return [...filtered].sort((a, b) => {
       if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
@@ -567,7 +599,7 @@ export function FileExplorerModal({ open, onClose, onNotice }: FileExplorerModal
         default: return a.name.localeCompare(b.name);
       }
     });
-  }, [entries, currentPath, search, showHidden, sortBy]);
+  }, [entries, currentPath, search, showHidden, sortBy, categoryFilter]);
 
   const handleCreateFolder = () => {
     const name = newFolderName.trim().replace(/[/\\]/g, '');
@@ -1024,11 +1056,53 @@ export function FileExplorerModal({ open, onClose, onNotice }: FileExplorerModal
           </div>
 
           {/* Entries Area */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4">
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 space-y-3">
+            {/* Quick Category Folder Shortcuts (File Viewer for Android style) */}
+            {!currentPath && (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                  {(
+                    [
+                      { id: 'all', label: 'Folders', icon: Folder, count: entries.filter((e) => e.kind === 'folder').length },
+                      { id: 'audio', label: 'Audio', icon: FileAudio, count: categoryCounts.audio },
+                      { id: 'video', label: 'Video', icon: FileVideo, count: categoryCounts.video },
+                      { id: 'docs', label: 'Documents', icon: FileText, count: categoryCounts.docs },
+                      { id: 'image', label: 'Images', icon: FileImage, count: categoryCounts.image },
+                      { id: 'other', label: 'Archives', icon: FileArchive, count: categoryCounts.other },
+                    ] as const
+                  ).map((catItem) => {
+                    const CatIcon = catItem.icon;
+                    const active = categoryFilter === catItem.id;
+                    return (
+                      <button
+                        key={catItem.id}
+                        type="button"
+                        onClick={() => setCategoryFilter(catItem.id)}
+                        className={`flex flex-col items-center gap-1 rounded-2xl border px-2 py-2.5 text-center transition-colors ${
+                          active
+                            ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent-soft-fg)]'
+                            : 'bg-white dark:bg-[#171a22] border-slate-200 dark:border-slate-800 hover:border-[var(--accent)]'
+                        }`}
+                      >
+                        <CatIcon className="h-4 w-4 shrink-0" />
+                        <span className="text-[11px] font-semibold truncate w-full">{catItem.label}</span>
+                        <span className="text-[10px] opacity-65 tabular-nums">{catItem.count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="rounded-2xl bg-slate-100/90 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800 px-3 py-2 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                  <strong>All-in-app viewer:</strong> Every file you pick opens 100% inside this app (audio, video, images, PDF, Word, Excel, PowerPoint, EPUB, ZIP, code, hex). Note: Android Chrome requires tapping <strong>Folder</strong> to grant folder access (the installed Android APK unlocks full internal storage automatically).
+                </div>
+              </div>
+            )}
+
             {visibleEntries.length === 0 ? (
-              <div className="m-auto max-w-md py-12 text-center space-y-4">
+              <div className="m-auto max-w-md py-10 text-center space-y-4">
                 <HardDrive className="h-12 w-12 mx-auto text-[var(--accent)] opacity-80" />
-                <h3 className="font-display text-lg font-bold">Open Your Device Storage</h3>
+                <h3 className="font-display text-lg font-bold">
+                  {categoryFilter === 'all' ? 'Open Your Device Storage' : `No ${categoryFilter} files loaded yet`}
+                </h3>
                 <p className="text-xs text-slate-500 leading-relaxed">
                   Tap <strong>Open Folder</strong> to browse every folder and file on your phone/computer — audio, video, images, PDF, Word (.docx), Excel (.xlsx/.csv), PowerPoint (.pptx), EPUB, ZIP, code, subtitles, or any unknown binary format (with Hex inspector) — all strictly inside this app.
                 </p>

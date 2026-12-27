@@ -55,8 +55,8 @@ export function TextToSpeechModal({ open, onClose, onNotice }: TextToSpeechModal
     'gemini-3.8-flash-lite-tts',
   );
   const [style, setStyle] = useState('Warm, natural, clear human narration with gentle pacing');
-  const [concurrency, setConcurrency] = useState(3);
-  const [chunkSize, setChunkSize] = useState(2400);
+  const [concurrency, setConcurrency] = useState(2);
+  const [chunkSize, setChunkSize] = useState(800);
   const [playbackRate, setPlaybackRate] = useState(1);
 
   const [generating, setGenerating] = useState(false);
@@ -124,11 +124,32 @@ export function TextToSpeechModal({ open, onClose, onNotice }: TextToSpeechModal
             style,
           }),
         });
-        const data = (await res.json().catch(() => ({}))) as { audioBase64?: string; error?: string };
-        if (!res.ok || !data.audioBase64) {
-          throw new Error(data.error || `TTS chunk failed (${res.status})`);
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && contentType.startsWith('audio/')) {
+          const buf = await res.arrayBuffer();
+          if (buf.byteLength < 64) {
+            throw new Error('Received empty audio clip. Retrying…');
+          }
+          return new Uint8Array(buf);
         }
-        return base64ToUint8(data.audioBase64);
+        const rawText = await res.text();
+        let errMsg = '';
+        if (contentType.includes('application/json') || rawText.trimStart().startsWith('{')) {
+          try {
+            const data = JSON.parse(rawText) as { audioBase64?: string; error?: string };
+            if (res.ok && data.audioBase64) {
+              return base64ToUint8(data.audioBase64);
+            }
+            if (data.error) errMsg = data.error;
+          } catch {
+            errMsg = `Speech response was truncated (${res.status}). Lower Chunk Size and retry.`;
+          }
+        } else if (rawText.trimStart().startsWith('<')) {
+          errMsg = `Server returned HTML instead of audio (${res.status}). Please refresh and retry.`;
+        } else {
+          errMsg = rawText.trim().slice(0, 140);
+        }
+        throw new Error(errMsg || `TTS chunk failed (${res.status}). Please retry.`);
       } catch (err) {
         lastErr = err instanceof Error ? err : new Error('TTS request failed.');
         if (attempt < retries) {
@@ -413,7 +434,7 @@ export function TextToSpeechModal({ open, onClose, onNotice }: TextToSpeechModal
                 <input
                   type="range"
                   min={1}
-                  max={4}
+                  max={3}
                   step={1}
                   value={concurrency}
                   onChange={(e) => setConcurrency(Number(e.target.value))}
@@ -427,9 +448,9 @@ export function TextToSpeechModal({ open, onClose, onNotice }: TextToSpeechModal
                 </label>
                 <input
                   type="range"
-                  min={800}
-                  max={3800}
-                  step={200}
+                  min={400}
+                  max={2000}
+                  step={100}
                   value={chunkSize}
                   onChange={(e) => setChunkSize(Number(e.target.value))}
                   className="md-slider w-full"

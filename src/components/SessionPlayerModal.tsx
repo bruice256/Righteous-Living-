@@ -31,6 +31,8 @@ import {
   ListMusic,
   Check,
   PictureInPicture2,
+  Captions,
+  FileText,
 } from 'lucide-react';
 import type {
   ContentItem,
@@ -208,11 +210,38 @@ export function SessionPlayerModal({
     };
   }, [isChunkedMedia, item.mediaUrl, item.mimeType]);
 
+  const [proxyFallbackToEmbed, setProxyFallbackToEmbed] = useState(false);
+  const [forceProxyStream, setForceProxyStream] = useState(false);
+
+  // Google Drive can stream natively through /api/media-proxy with HTTP Range support
+  const isGoogleDriveProxyCandidate = Boolean(
+    !isChunkedMedia &&
+      !offlineBlobUrl &&
+      linkInfo?.provider === 'Google Drive' &&
+      linkInfo?.url &&
+      /^https?:\/\//i.test(linkInfo.url) &&
+      !proxyFallbackToEmbed,
+  );
+
+  const isExternalDirectUrl = Boolean(
+    !isChunkedMedia &&
+      !offlineBlobUrl &&
+      linkInfo?.mode === 'direct' &&
+      linkInfo?.url &&
+      /^https?:\/\//i.test(linkInfo.url) &&
+      !linkInfo.url.startsWith(typeof window !== 'undefined' ? window.location.origin : ''),
+  );
+
+  const shouldUseMediaProxy = Boolean(isGoogleDriveProxyCandidate || (forceProxyStream && isExternalDirectUrl));
+
   const resolvedMediaUrl = useMemo(() => {
     if (isChunkedMedia) return chunkBlobUrl;
     if (offlineBlobUrl) return offlineBlobUrl;
+    if (shouldUseMediaProxy && linkInfo?.url) {
+      return `/api/media-proxy?url=${encodeURIComponent(linkInfo.url)}`;
+    }
     return linkInfo?.url || resolveMediaUrl(item.mediaUrl, prefs.backendBaseUrl);
-  }, [isChunkedMedia, chunkBlobUrl, offlineBlobUrl, linkInfo, item.mediaUrl, prefs.backendBaseUrl]);
+  }, [isChunkedMedia, chunkBlobUrl, offlineBlobUrl, shouldUseMediaProxy, linkInfo, item.mediaUrl, prefs.backendBaseUrl]);
 
   const resolvedDownloadUrl = useMemo(() => {
     if (isChunkedMedia) return chunkBlobUrl;
@@ -220,7 +249,13 @@ export function SessionPlayerModal({
     return resolveMediaUrl(item.downloadUrl, prefs.backendBaseUrl);
   }, [isChunkedMedia, chunkBlobUrl, offlineBlobUrl, item.downloadUrl, prefs.backendBaseUrl]);
 
-  const isEmbedMode = Boolean(!isChunkedMedia && !offlineBlobUrl && linkInfo?.mode === 'embed' && linkInfo.embedUrl);
+  const isEmbedMode = Boolean(
+    !isChunkedMedia &&
+      !offlineBlobUrl &&
+      !isGoogleDriveProxyCandidate &&
+      linkInfo?.mode === 'embed' &&
+      linkInfo.embedUrl,
+  );
   const isBrowserOnlyLink = Boolean(!isChunkedMedia && !offlineBlobUrl && (linkInfo?.mode === 'mega' || linkInfo?.mode === 'browser'));
 
   const hasRealMedia = Boolean(
@@ -228,7 +263,7 @@ export function SessionPlayerModal({
       ? chunkBlobUrl
       : offlineBlobUrl
         ? true
-        : !isEmbedMode && !isBrowserOnlyLink && resolvedMediaUrl && isValidSafeHref(resolvedMediaUrl),
+        : !isEmbedMode && !isBrowserOnlyLink && resolvedMediaUrl && (isValidSafeHref(resolvedMediaUrl) || resolvedMediaUrl.startsWith('/api/media-proxy')),
   );
   const isVideo = item.mediaType === 'video' && hasRealMedia;
   const isAudio = item.mediaType === 'audio' && hasRealMedia;
@@ -266,6 +301,11 @@ export function SessionPlayerModal({
   const [pipSizeStep, setPipSizeStep] = useState<0 | 1 | 2>(1);
   const [pipRect, setPipRect] = useState<PiPRect>(() => computeDefaultPiPRect(16 / 9, item.mediaType === 'video', 1));
   const [isNativePiP, setIsNativePiP] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [showCaptions, setShowCaptions] = useState(true);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const hideControlsTimerRef = useRef<number | null>(null);
+  const videoContainerRef = useRef<HTMLDivElement | null>(null);
 
   const canNativePiP =
     typeof document !== 'undefined' &&
@@ -273,9 +313,41 @@ export function SessionPlayerModal({
       (typeof HTMLVideoElement !== 'undefined' &&
         'webkitSetPresentationMode' in HTMLVideoElement.prototype));
 
+  const clearHideControlsTimer = useCallback(() => {
+    if (hideControlsTimerRef.current !== null) {
+      window.clearTimeout(hideControlsTimerRef.current);
+      hideControlsTimerRef.current = null;
+    }
+  }, []);
+
+  const revealControlsTemporarily = useCallback(
+    (forceShow = true) => {
+      clearHideControlsTimer();
+      if (forceShow) setControlsVisible(true);
+      hideControlsTimerRef.current = window.setTimeout(() => {
+        setControlsVisible(false);
+      }, 3500);
+    },
+    [clearHideControlsTimer],
+  );
+
+  useEffect(() => {
+    if (!isVideo || !isPlaying) {
+      clearHideControlsTimer();
+      setControlsVisible(true);
+      return;
+    }
+    revealControlsTemporarily(true);
+    return () => clearHideControlsTimer();
+  }, [isVideo, isPlaying, clearHideControlsTimer, revealControlsTemporarily]);
+
   useEffect(() => {
     setIsPlaying(false);
     setMediaError('');
+    setProxyFallbackToEmbed(false);
+    setForceProxyStream(false);
+    setControlsVisible(true);
+    setTranscriptOpen(false);
     setVideoAspect(16 / 9);
     setSlotBox(null);
     setPipRect(computeDefaultPiPRect(16 / 9, item.mediaType === 'video', pipSizeStep));
@@ -323,7 +395,7 @@ export function SessionPlayerModal({
       window.removeEventListener('resize', updateSlot);
       window.removeEventListener('scroll', updateSlot, true);
     };
-  }, [isVideo, isOpen, focusMode, videoAspect, panel]);
+  }, [isVideo, isOpen, focusMode, videoAspect, panel, transcriptOpen]);
 
   const handleCyclePiPSize = useCallback(() => {
     setPipSizeStep((prev) => {
@@ -765,13 +837,26 @@ export function SessionPlayerModal({
           onTimeUpdate={handleMediaTimeUpdate}
           onLoadedMetadata={handleMediaTimeUpdate}
           onEnded={handleMediaEnded}
-          onError={() => setMediaError('Audio file could not be loaded.')}
+          onError={() => {
+            if (isGoogleDriveProxyCandidate && linkInfo?.embedUrl) {
+              setProxyFallbackToEmbed(true);
+              setMediaError('');
+              return;
+            }
+            if (!forceProxyStream && isExternalDirectUrl) {
+              setForceProxyStream(true);
+              setMediaError('');
+              return;
+            }
+            setMediaError('Audio file could not be loaded.');
+          }}
         />
       )}
 
       {/* Single persistent <video> element: docked inside full player OR floating seamlessly in PiP (supports 1:1, 16:9, 3:4, 4:3, 9:16 & all ratios) */}
       {isVideo && (
         <div
+          ref={videoContainerRef}
           style={
             dockVideoInModal
               ? slotBox
@@ -799,8 +884,8 @@ export function SessionPlayerModal({
                   zIndex: 59,
                 }
           }
-          className={`overflow-hidden bg-black ${
-            dockVideoInModal ? 'rounded-2xl shadow-sm' : 'rounded-2xl shadow-2xl pointer-events-none'
+          className={`overflow-hidden bg-black select-none ${
+            dockVideoInModal ? 'rounded-2xl shadow-lg' : 'rounded-2xl shadow-2xl pointer-events-none'
           }`}
         >
           <video
@@ -809,7 +894,7 @@ export function SessionPlayerModal({
             }}
             src={resolvedMediaUrl}
             poster={item.coverImageUrl || cat.defaultCover}
-            controls={dockVideoInModal}
+            controls={false}
             playsInline
             muted={isMuted}
             loop={loop}
@@ -818,9 +903,252 @@ export function SessionPlayerModal({
             onTimeUpdate={handleMediaTimeUpdate}
             onLoadedMetadata={handleMediaTimeUpdate}
             onEnded={handleMediaEnded}
-            onError={() => setMediaError('Video file could not be loaded.')}
+            onError={() => {
+              if (isGoogleDriveProxyCandidate && linkInfo?.embedUrl) {
+                setProxyFallbackToEmbed(true);
+                setMediaError('');
+                return;
+              }
+              if (!forceProxyStream && isExternalDirectUrl) {
+                setForceProxyStream(true);
+                setMediaError('');
+                return;
+              }
+              setMediaError('Video file could not be loaded.');
+            }}
             className="w-full h-full object-contain bg-black"
           />
+
+          {/* Tap-to-toggle overlay + custom auto-hiding controls (3.5s) */}
+          {dockVideoInModal && (
+            <>
+              <button
+                type="button"
+                aria-label={controlsVisible ? 'Hide video controls' : 'Show video controls'}
+                onClick={() => {
+                  if (controlsVisible && isPlaying) {
+                    clearHideControlsTimer();
+                    setControlsVisible(false);
+                  } else {
+                    revealControlsTemporarily(true);
+                  }
+                }}
+                className="absolute inset-0 z-10 w-full h-full cursor-pointer bg-transparent"
+              />
+
+              {/* Bottom Synchronized Caption Overlay (stays visible even when controls auto-hide!) */}
+              {showCaptions && cues.length > 0 && activeCueIndex >= 0 && cues[activeCueIndex] && (
+                <div
+                  className={`pointer-events-none absolute left-2.5 right-2.5 z-20 flex justify-center transition-all duration-300 ${
+                    controlsVisible ? 'bottom-16' : 'bottom-3'
+                  }`}
+                >
+                  <div className="max-w-[95%] rounded-xl bg-black/75 backdrop-blur-sm px-3.5 py-1.5 text-center shadow-lg">
+                    <p className="text-xs sm:text-sm font-medium leading-snug text-white">
+                      {(() => {
+                        const activeCue = cues[activeCueIndex];
+                        const cueDur = Math.max(0.5, activeCue.endSec - activeCue.startSec);
+                        const cuePct = Math.max(0, Math.min(100, ((currentTime - activeCue.startSec) / cueDur) * 100));
+                        const phrases = buildPhraseSegments(activeCue.text);
+                        if (phrases.length <= 1) return activeCue.text;
+                        const activePhraseIdx = findActivePhraseIndex(phrases, cuePct);
+                        return phrases.map((ph, pi) => (
+                          <span
+                            key={pi}
+                            className={
+                              pi === activePhraseIdx
+                                ? 'text-amber-300 font-semibold'
+                                : pi < activePhraseIdx
+                                  ? 'text-white'
+                                  : 'text-white/75'
+                            }
+                          >
+                            {ph.text}
+                            {pi < phrases.length - 1 ? ' ' : ''}
+                          </span>
+                        ));
+                      })()}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Auto-hiding Controls Layer */}
+              <div
+                className={`absolute inset-0 z-30 flex flex-col justify-between bg-gradient-to-t from-black/80 via-black/15 to-black/45 p-3 transition-opacity duration-300 ${
+                  controlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                }`}
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) {
+                    if (isPlaying) {
+                      clearHideControlsTimer();
+                      setControlsVisible(false);
+                    } else {
+                      revealControlsTemporarily(true);
+                    }
+                  }
+                }}
+              >
+                {/* Top tiny status row */}
+                <div className="flex items-center justify-between gap-2 text-white/90">
+                  <span className="text-[11px] font-medium truncate drop-shadow">
+                    {isGoogleDriveProxyCandidate ? 'Direct Stream' : item.title}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {cues.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShowCaptions((c) => !c);
+                          revealControlsTemporarily(true);
+                        }}
+                        className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                          showCaptions ? 'bg-[var(--accent)] text-white' : 'bg-black/45 text-white/80'
+                        }`}
+                        aria-label="Toggle captions"
+                        title={showCaptions ? 'Hide captions' : 'Show captions'}
+                      >
+                        <Captions className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {canNativePiP && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleToggleNativePiP();
+                          revealControlsTemporarily(true);
+                        }}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/70"
+                        aria-label="Picture in Picture"
+                      >
+                        <PictureInPicture2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Center Transport */}
+                <div className="flex items-center justify-center gap-5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      seekTo(currentTime - 10);
+                      revealControlsTemporarily(true);
+                    }}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white hover:bg-black/75 active:scale-95 transition"
+                    aria-label="Back 10 seconds"
+                  >
+                    <RotateCcw className="h-5 w-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void togglePlay();
+                      revealControlsTemporarily(true);
+                    }}
+                    className="inline-flex h-14 w-14 items-center justify-center rounded-full bg-white/95 text-slate-900 shadow-lg hover:bg-white active:scale-95 transition"
+                    aria-label={isPlaying ? 'Pause' : 'Play'}
+                  >
+                    {isPlaying ? (
+                      <Pause className="h-7 w-7 fill-current" />
+                    ) : (
+                      <Play className="h-7 w-7 fill-current ml-0.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      seekTo(currentTime + 10);
+                      revealControlsTemporarily(true);
+                    }}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white hover:bg-black/75 active:scale-95 transition"
+                    aria-label="Forward 10 seconds"
+                  >
+                    <RotateCw className="h-5 w-5" />
+                  </button>
+                </div>
+
+                {/* Bottom Seek Bar & Controls */}
+                <div className="space-y-1">
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(1, duration || estimatedDuration || 1)}
+                    step={0.1}
+                    value={Math.min(currentTime, Math.max(1, duration || estimatedDuration || 1))}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => {
+                      seekTo(Number(e.target.value));
+                      revealControlsTemporarily(true);
+                    }}
+                    className="w-full h-1.5 accent-[var(--accent)] cursor-pointer"
+                    aria-label="Video progress"
+                  />
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-white/90">
+                    <span>
+                      {formatTime(currentTime)} / {formatTime(duration || estimatedDuration)}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setIsMuted((m) => !m);
+                          revealControlsTemporarily(true);
+                        }}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/15"
+                        aria-label={isMuted ? 'Unmute' : 'Mute'}
+                      >
+                        {isMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const rates = [0.75, 1, 1.25, 1.5, 2];
+                          const next = rates[(rates.indexOf(playbackRate) + 1) % rates.length];
+                          setPlaybackRate(next);
+                          revealControlsTemporarily(true);
+                        }}
+                        className="rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-semibold hover:bg-white/25"
+                        aria-label="Playback speed"
+                      >
+                        {playbackRate}×
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const container = videoContainerRef.current;
+                          const vid = mediaRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+                          if (document.fullscreenElement) {
+                            void document.exitFullscreen?.();
+                          } else if (container?.requestFullscreen) {
+                            void container.requestFullscreen().catch(() => {
+                              vid?.webkitEnterFullscreen?.();
+                            });
+                          } else {
+                            vid?.webkitEnterFullscreen?.();
+                          }
+                          revealControlsTemporarily(true);
+                        }}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full hover:bg-white/15"
+                        aria-label="Fullscreen"
+                      >
+                        <Maximize2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
           {isNativePiP && !dockVideoInModal && (
             <div className="absolute inset-0 flex items-center justify-center bg-slate-950/85 text-[11px] font-medium text-white/90 text-center px-3">
               Playing in system Picture-in-Picture
@@ -972,23 +1300,23 @@ export function SessionPlayerModal({
 
             {/* Body */}
             <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-              {/* Left Column (compact on mobile so synced text gets most of the screen; full artwork on lg+) */}
+              {/* Left Column — expands to fill mobile screen when transcript drawer is closed */}
               {!focusMode && (
                 <div
-                  className={`lg:w-[40%] xl:w-[37%] shrink-0 overflow-y-auto px-4 sm:px-8 py-3 lg:py-8 border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-slate-800/80 bg-white/50 dark:bg-[#13161c]/50 lg:max-h-none ${
-                    panel !== 'none' || isVideo ? 'max-h-[55vh]' : 'max-h-[34vh] sm:max-h-[40vh]'
+                  className={`lg:w-[44%] xl:w-[40%] shrink-0 overflow-y-auto px-4 sm:px-8 py-3 lg:py-8 border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-slate-800/80 bg-white/50 dark:bg-[#13161c]/50 lg:max-h-none ${
+                    !transcriptOpen && !isDocument ? 'flex-1 lg:flex-initial flex flex-col justify-center' : 'max-h-[55vh]'
                   }`}
                 >
-                  <div className="max-w-md mx-auto">
+                  <div className="w-full max-w-xl mx-auto">
                     {isVideo ? (
                       <div className="flex items-center justify-center">
                         <div
                           ref={videoSlotRef}
                           style={{
                             aspectRatio: `${videoAspect}`,
-                            maxHeight: '46vh',
+                            maxHeight: transcriptOpen ? '42vh' : '64vh',
                           }}
-                          className="w-full max-w-full rounded-2xl bg-black/90 overflow-hidden shadow-sm lg:!max-h-[62vh]"
+                          className="w-full max-w-full rounded-2xl bg-black/95 overflow-hidden shadow-sm lg:!max-h-[64vh]"
                         />
                       </div>
                     ) : isEmbedMode && linkInfo?.embedUrl ? (
@@ -1115,8 +1443,50 @@ export function SessionPlayerModal({
                       )}
                     </div>
 
-                    {/* Quick Action Bar (single scrollable row on mobile to preserve transcript space) */}
-                    <div className="mt-2.5 lg:mt-5 flex items-center gap-2 overflow-x-auto no-scrollbar lg:flex-wrap lg:overflow-visible pb-0.5">
+                    {/* Bottom live caption strip for audio / preview sessions */}
+                    {!isVideo && showCaptions && cues.length > 0 && activeCueIndex >= 0 && cues[activeCueIndex] && !transcriptOpen && (
+                      <div className="mt-4 lg:hidden rounded-2xl bg-slate-900/90 dark:bg-black/80 px-4 py-3 text-center shadow-md">
+                        <p className="text-[10px] uppercase tracking-wider text-amber-300/90 mb-1">
+                          {cues[activeCueIndex].label || `Caption ${activeCueIndex + 1}`}
+                        </p>
+                        <p className="text-sm font-medium leading-relaxed text-white">
+                          {cues[activeCueIndex].text}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Quick Action Bar (single scrollable row on mobile) */}
+                    <div className="mt-3 lg:mt-5 flex items-center gap-2 overflow-x-auto no-scrollbar lg:flex-wrap lg:overflow-visible pb-0.5">
+                      {!isDocument && (
+                        <button
+                          type="button"
+                          onClick={() => setTranscriptOpen((t) => !t)}
+                          className={`lg:hidden inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            transcriptOpen
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                              : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          {transcriptOpen ? 'Hide Text' : cues.length > 0 ? `Transcript (${cues.length})` : 'Summary'}
+                        </button>
+                      )}
+
+                      {cues.length > 0 && !isDocument && (
+                        <button
+                          type="button"
+                          onClick={() => setShowCaptions((c) => !c)}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            showCaptions
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                              : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <Captions className="h-3.5 w-3.5" />
+                          Captions {showCaptions ? 'On' : 'Off'}
+                        </button>
+                      )}
+
                       <button
                         onClick={() => onToggleOffline(item)}
                         className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
@@ -1411,8 +1781,12 @@ export function SessionPlayerModal({
                 </div>
               )}
 
-              {/* Right Column: Synchronized Text-Audio Stream */}
-              <div className="flex-1 min-h-0 flex flex-col relative bg-[#f8fafd] dark:bg-[#0f1115]">
+              {/* Right Column: Synchronized Text-Audio Stream (collapsed on mobile by default so playback fills screen; always visible on desktop lg+) */}
+              <div
+                className={`${
+                  focusMode || transcriptOpen || isDocument ? 'flex' : 'hidden lg:flex'
+                } flex-1 min-h-0 flex-col relative bg-[#f8fafd] dark:bg-[#0f1115]`}
+              >
                 <div className="flex items-center justify-between px-5 sm:px-8 py-3 border-b border-slate-200/70 dark:border-slate-800/70 shrink-0">
                   <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                     {cues.length > 0

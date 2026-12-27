@@ -427,10 +427,10 @@ export function InAppBrowserHost() {
 
   return (
     <div
-      className="fixed inset-0 z-[95] flex flex-col bg-white dark:bg-[#0f1116] text-slate-900 dark:text-slate-100"
+      className="fixed inset-0 z-[95] flex flex-col w-full max-w-full overflow-x-hidden bg-white dark:bg-[#0f1116] text-slate-900 dark:text-slate-100"
       role="dialog"
       aria-modal="true"
-      aria-label="In-app desktop browser"
+      aria-label="In-app browser"
     >
       {/* Tab Bar (Chrome-like) */}
       <div className="shrink-0 flex items-center gap-1 px-2 pt-safe pt-1.5 bg-slate-100 dark:bg-[#1a1d24] border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar">
@@ -639,7 +639,7 @@ export function InAppBrowserHost() {
             title="Switch between Desktop and Mobile website layout"
           >
             {desktopMode ? <Monitor className="h-3 w-3" /> : <Smartphone className="h-3 w-3" />}
-            {desktopMode ? 'Desktop' : 'Mobile'}
+            {desktopMode ? 'Desktop UA' : 'Mobile UA'}
           </button>
           {canUseServerProxy() && !shouldPreferDirectEmbed(currentUrl) && (
             <button
@@ -664,21 +664,19 @@ export function InAppBrowserHost() {
         </div>
       )}
 
-      {/* Main Browser Viewport */}
-      <div className="relative flex-1 min-h-0 bg-white dark:bg-[#0f1116] overflow-auto">
+      {/* Main Browser Viewport — locked to phone width, vertical scroll only */}
+      <div className="relative flex-1 min-h-0 w-full max-w-full bg-white dark:bg-[#0f1116] overflow-y-auto overflow-x-hidden">
         <iframe
           key={`${displaySrc}#${reloadNonce}`}
           ref={iframeRef}
           src={displaySrc}
-          title={activeTab?.title || hostname || 'In-app desktop browser'}
+          title={activeTab?.title || hostname || 'In-app browser'}
           onLoad={() => setLoading(false)}
           onError={() => setLoading(false)}
           sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
           allow="autoplay; fullscreen; picture-in-picture; clipboard-write; encrypted-media"
           referrerPolicy="no-referrer-when-downgrade"
-          className={`border-0 bg-white ${
-            desktopMode ? 'h-full w-full min-w-[980px]' : 'h-full w-full'
-          }`}
+          className="block h-full w-full max-w-full border-0 bg-white"
         />
 
         {/* Quick Sites & Bookmarks Drawer */}

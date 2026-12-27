@@ -174,9 +174,25 @@ export function AudioTranscriberModal({ open, onClose, onNotice }: AudioTranscri
         method: 'POST',
         body: form,
       });
-      const data = (await res.json().catch(() => ({}))) as { transcript?: string; error?: string };
+      const contentType = res.headers.get('content-type') || '';
+      const rawText = await res.text();
+      let data: { transcript?: string; error?: string } = {};
+      if (contentType.includes('application/json') || rawText.trimStart().startsWith('{')) {
+        try {
+          data = JSON.parse(rawText) as { transcript?: string; error?: string };
+        } catch {
+          throw new Error(`Invalid server response (${res.status}). Please retry.`);
+        }
+      } else {
+        const snippet = rawText.trim().slice(0, 140);
+        throw new Error(
+          rawText.trimStart().startsWith('<')
+            ? `Server returned a webpage instead of transcript (${res.status}). Please retry after refreshing.`
+            : snippet || `Transcription failed (${res.status}). Please retry.`,
+        );
+      }
       if (!res.ok || !data.transcript) {
-        throw new Error(data.error || 'Transcription failed. Please try again.');
+        throw new Error(data.error || `Transcription failed (${res.status}). Please try again.`);
       }
       setTranscript(data.transcript);
       onNotice?.('Transcription completed!');
@@ -383,9 +399,20 @@ export function AudioTranscriberModal({ open, onClose, onNotice }: AudioTranscri
             </div>
 
             {error && (
-              <div className="flex items-start gap-2 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-200">
-                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                <span>{error}</span>
+              <div className="flex items-start justify-between gap-2 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-200">
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span className="break-words">{error}</span>
+                </div>
+                {file && !transcribing && (
+                  <button
+                    type="button"
+                    onClick={() => void handleTranscribe()}
+                    className="shrink-0 rounded-full bg-rose-600 text-white px-2.5 py-1 text-[11px] font-medium hover:bg-rose-700"
+                  >
+                    Retry
+                  </button>
+                )}
               </div>
             )}
 

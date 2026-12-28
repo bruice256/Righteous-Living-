@@ -1360,18 +1360,18 @@ function RighteousLivingApp() {
           aria-hidden="true"
           className="sacred-header-glow pointer-events-none absolute inset-x-0 bottom-0 h-[2.5px]"
         />
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
           {/* Zone 1: Single-line brand wordmark with radiant emblem */}
           <button
             onClick={() => setActiveView('today')}
-            className="inline-flex items-center gap-2 font-display text-lg font-extrabold tracking-tight whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 sm:gap-2 font-display text-[15px] sm:text-lg font-extrabold tracking-tight whitespace-nowrap min-w-0 shrink"
           >
             <img
               src="/pwa-192x192.png"
               alt={displayAppName}
-              className="h-8 w-8 rounded-xl shrink-0 object-cover shadow-sm ring-1 ring-white/30"
+              className="h-7 w-7 sm:h-8 sm:w-8 rounded-xl shrink-0 object-cover shadow-sm ring-1 ring-white/30"
             />
-            <span className="rl-gradient-brand">{displayAppName}</span>
+            <span className="rl-gradient-brand truncate">{displayAppName}</span>
           </button>
 
           {/* Zone 2: Concise single-line nav links (desktop) */}
@@ -1401,12 +1401,12 @@ function RighteousLivingApp() {
           </nav>
 
           {/* Zone 3: Primary actions */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <PWAInstallButton appName={displayAppName} compact />
             <button
               type="button"
               onClick={() => setGlobalSearchOpen(true)}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-all shrink-0"
+              className="inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-all shrink-0"
               aria-label="Search all uploads"
               title="Search everything uploaded in the app"
             >
@@ -1414,7 +1414,7 @@ function RighteousLivingApp() {
             </button>
             <button
               onClick={openBroadcastsDrawer}
-              className="relative inline-flex h-9 w-9 items-center justify-center rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-all shrink-0"
+              className="relative inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-all shrink-0"
               aria-label={`Developer updates${unreadBroadcastCount > 0 ? ` (${unreadBroadcastCount} new)` : ''}`}
               title="Developer Updates & Announcements"
             >
@@ -1427,25 +1427,29 @@ function RighteousLivingApp() {
             </button>
             <button
               onClick={() => setActiveView('chat')}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 ${
+              className={`inline-flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center sm:gap-1.5 rounded-full sm:px-3.5 sm:py-2 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 ${
                 activeView === 'chat'
                   ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white shadow-sm'
                   : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50'
               }`}
               aria-label="Fellowship Chat"
+              title="Fellowship Chat"
             >
               <MessageCircle className="h-4 w-4" />
               <span className="hidden sm:inline">Chat</span>
             </button>
             <button
               onClick={() => setActiveView('settings')}
-              className={`rounded-full px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 ${
+              className={`inline-flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center sm:gap-1.5 rounded-full sm:px-4 sm:py-2 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 ${
                 activeView === 'settings'
                   ? 'bg-gradient-to-r from-fuchsia-500 to-orange-500 text-white shadow-sm'
                   : 'bg-fuchsia-50 dark:bg-fuchsia-950/50 text-fuchsia-700 dark:text-fuchsia-300 hover:bg-fuchsia-100 dark:hover:bg-fuchsia-900/50'
               }`}
+              aria-label="Settings"
+              title="Settings"
             >
-              Settings
+              <Settings className="h-4 w-4 sm:hidden" />
+              <span className="hidden sm:inline">Settings</span>
             </button>
           </div>
         </div>

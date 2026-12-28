@@ -1250,7 +1250,7 @@ export function OwnerStudioView({
                             } else {
                               setTapIndex(0);
                               setTapActive(true);
-                              void syncAudioRef.current?.play();
+                              void syncAudioRef.current?.play().catch(() => {});
                             }
                           }}
                           disabled={!cues.length}
@@ -1366,7 +1366,7 @@ export function OwnerStudioView({
                               onClick={() => {
                                 if (syncAudioRef.current) {
                                   syncAudioRef.current.currentTime = cue.startSec;
-                                  void syncAudioRef.current.play();
+                                  void syncAudioRef.current.play().catch(() => {});
                                 }
                               }}
                               className="text-xs text-[var(--accent)] hover:underline ml-auto"

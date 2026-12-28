@@ -127,7 +127,6 @@
   html {
     --app-ui-font: 'DM Sans', system-ui, -apple-system, sans-serif;
     font-family: var(--app-ui-font);
-    scroll-behavior: smooth;
     -webkit-tap-highlight-color: transparent;
     max-width: 100%;
     overflow-x: clip;
@@ -146,7 +145,18 @@
   }
 
   body {
-    @apply bg-[#f6f8fc] dark:bg-[#0f1217] text-[#1f1f1f] dark:text-[#e6eaf2] antialiased transition-colors duration-300;
+    @apply bg-[#f6f8fc] dark:bg-[#0f1217] text-[#1f1f1f] dark:text-[#e6eaf2] antialiased;
+    max-width: 100%;
+    overflow-x: clip;
+    position: relative;
+  }
+
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
     background-image:
       radial-gradient(900px 460px at 8% -10%, rgba(239, 68, 68, 0.11), transparent 62%),
       radial-gradient(920px 480px at 92% -6%, rgba(59, 130, 246, 0.14), transparent 64%),
@@ -154,9 +164,7 @@
       radial-gradient(780px 460px at 14% 88%, rgba(16, 185, 129, 0.10), transparent 65%),
       radial-gradient(780px 460px at 88% 90%, rgba(168, 85, 247, 0.11), transparent 65%);
     background-repeat: no-repeat;
-    background-attachment: fixed;
-    max-width: 100%;
-    overflow-x: clip;
+    transform: translateZ(0);
   }
 
   button, a, input, select, textarea {

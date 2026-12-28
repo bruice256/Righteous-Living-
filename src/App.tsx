@@ -51,13 +51,6 @@ import {
   Clock,
   MessageCircle,
   Bell,
-  FolderOpen,
-  Mic,
-  Bot,
-  Spade,
-  Volume2,
-  Infinity as InfinityIcon,
-  Globe,
 } from 'lucide-react';
 import { deleteObject, ref as storageRef } from 'firebase/storage';
 import {
@@ -127,7 +120,6 @@ import { PrayerAndJournalView } from './components/PrayerAndJournalView';
 import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { CreatorSection } from './components/CreatorSection';
-import { InAppBrowserHost, openInAppBrowser } from './components/InAppBrowserModal';
 import { BibleView } from './components/BibleView';
 import { ChatView } from './components/ChatView';
 import { SacredAmbientLayer } from './components/SacredAmbientLayer';
@@ -136,12 +128,6 @@ import { StartupSplash } from './components/StartupSplash';
 import type { BibleRefTarget } from './lib/bibleRefParser';
 import { checkAndFireDailyReminder, showDailyNotification } from './lib/dailyReminder';
 import { BroadcastsModal, getBroadcastTimeMs } from './components/BroadcastsModal';
-import { FileExplorerModal } from './components/FileExplorerModal';
-import { AudioTranscriberModal } from './components/AudioTranscriberModal';
-import { AiChatbotModal } from './components/AiChatbotModal';
-import { MatatuGameModal } from './components/MatatuGameModal';
-import { TextToSpeechModal } from './components/TextToSpeechModal';
-import { FreeUploadGuideModal } from './components/FreeUploadGuideModal';
 import { applyUiFont } from './lib/fonts';
 import { tr } from './lib/i18n';
 
@@ -247,7 +233,6 @@ function RighteousLivingApp() {
   const [librarySearch, setLibrarySearch] = useState('');
   const [libraryCategory, setLibraryCategory] = useState<ContentCategory | 'all'>('all');
   const [libraryMediaFilter, setLibraryMediaFilter] = useState<'all' | 'audio' | 'video'>('all');
-  const [savedSubTab, setSavedSubTab] = useState<'offline' | 'bookmarks'>('offline');
 
   // Active player state
   const [activeSession, setActiveSession] = useState<ContentItem | null>(null);
@@ -256,12 +241,6 @@ function RighteousLivingApp() {
   const [toastMsg, setToastMsg] = useState('');
   const [broadcasts, setBroadcasts] = useState<BroadcastMessage[]>([]);
   const [broadcastsOpen, setBroadcastsOpen] = useState(false);
-  const [explorerOpen, setExplorerOpen] = useState(false);
-  const [transcriberOpen, setTranscriberOpen] = useState(false);
-  const [chatbotOpen, setChatbotOpen] = useState(false);
-  const [matatuOpen, setMatatuOpen] = useState(false);
-  const [ttsOpen, setTtsOpen] = useState(false);
-  const [freeHostOpen, setFreeHostOpen] = useState(false);
   const [studioInitialTab, setStudioInitialTab] = useState<'library' | 'editor' | 'branding' | 'updates' | undefined>(undefined);
   const [lastReadBroadcastMs, setLastReadBroadcastMs] = useState<number>(() => {
     try {
@@ -1623,87 +1602,6 @@ function RighteousLivingApp() {
                 ))}
               </section>
 
-              {/* Power Suite & Studio Tools on Today's Page */}
-              <section className="space-y-3.5">
-                <div>
-                  <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight rl-gradient-rainbow inline-block">
-                    {tr(uiLang, 'today.toolsHeading')}
-                  </h2>
-                  <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-                    {tr(uiLang, 'today.toolsSubtitle')}
-                  </p>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {[
-                    {
-                      label: tr(uiLang, 'today.toolExplorer'),
-                      sub: tr(uiLang, 'today.toolExplorerSub'),
-                      Icon: FolderOpen,
-                      bg: 'from-sky-500 to-blue-600',
-                      onClick: () => setExplorerOpen(true),
-                    },
-                    {
-                      label: tr(uiLang, 'today.toolTranscriber'),
-                      sub: tr(uiLang, 'today.toolTranscriberSub'),
-                      Icon: Mic,
-                      bg: 'from-emerald-500 to-teal-600',
-                      onClick: () => setTranscriberOpen(true),
-                    },
-                    {
-                      label: tr(uiLang, 'today.toolChatbot'),
-                      sub: tr(uiLang, 'today.toolChatbotSub'),
-                      Icon: Bot,
-                      bg: 'from-violet-500 to-purple-600',
-                      onClick: () => setChatbotOpen(true),
-                    },
-                    {
-                      label: tr(uiLang, 'today.toolTts'),
-                      sub: tr(uiLang, 'today.toolTtsSub'),
-                      Icon: Volume2,
-                      bg: 'from-amber-500 to-orange-600',
-                      onClick: () => setTtsOpen(true),
-                    },
-                    {
-                      label: tr(uiLang, 'today.toolMatatu'),
-                      sub: tr(uiLang, 'today.toolMatatuSub'),
-                      Icon: Spade,
-                      bg: 'from-rose-500 to-pink-600',
-                      onClick: () => setMatatuOpen(true),
-                    },
-                    {
-                      label: tr(uiLang, 'today.toolFreeUpload'),
-                      sub: tr(uiLang, 'today.toolFreeUploadSub'),
-                      Icon: InfinityIcon,
-                      bg: 'from-cyan-500 to-sky-600',
-                      onClick: () => setFreeHostOpen(true),
-                    },
-                    {
-                      label: tr(uiLang, 'today.toolBrowser'),
-                      sub: tr(uiLang, 'today.toolBrowserSub'),
-                      Icon: Globe,
-                      bg: 'from-slate-600 to-slate-800',
-                      onClick: () => openInAppBrowser('https://globalrecordings.net', 'Global Recordings Network'),
-                    },
-                  ].map(({ label, sub, Icon, bg, onClick }) => (
-                    <button
-                      key={label}
-                      type="button"
-                      onClick={onClick}
-                      className="text-left rounded-2xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-3.5 hover:border-[var(--accent)] hover:shadow-sm transition-all flex items-center gap-3"
-                    >
-                      <span className={`flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br ${bg} text-white shadow-sm shrink-0`}>
-                        <Icon className="h-5 w-5" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block font-display text-sm font-bold truncate">{label}</span>
-                        <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">{sub}</span>
-                      </span>
-                      <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
-                    </button>
-                  ))}
-                </div>
-              </section>
-
               {/* Daily Content Channels — ONLY owner-selected uploads (Devotion, Bible Reading, Song) */}
               {todayChannelItems.length > 0 && (
                 <section className="space-y-4">
@@ -1855,7 +1753,7 @@ function RighteousLivingApp() {
               {filteredLibrary.length > 0 ? (
                 <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredLibrary.map((item) => {
-                    const cat = CATEGORY_MAP[item.category];
+                    const cat = CATEGORY_MAP[normalizeContentCategory(item.category)];
                     const saved = offlineIds.has(item.id);
                     return (
                       <article
@@ -2025,125 +1923,52 @@ function RighteousLivingApp() {
                     {tr(uiLang, 'saved.title')}
                   </h1>
                   <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 tabular-nums">
-                    {offlineRecords.length} offline sessions{offlineBytes > 0 ? ` · ${formatBytes(offlineBytes)} cached` : ''} · {bookmarkedItems.length} {tr(uiLang, 'saved.bookmarks').toLowerCase()}
+                    {offlineRecords.length} offline sessions{offlineBytes > 0 ? ` · ${formatBytes(offlineBytes)} cached` : ''}
                   </p>
-                </div>
-
-                <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800/70 rounded-xl w-fit">
-                  <button
-                    onClick={() => setSavedSubTab('offline')}
-                    className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors ${
-                      savedSubTab === 'offline' ? 'bg-white dark:bg-[#1c212b] shadow-sm' : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    {tr(uiLang, 'saved.offline')} ({offlineRecords.length})
-                  </button>
-                  <button
-                    onClick={() => setSavedSubTab('bookmarks')}
-                    className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors ${
-                      savedSubTab === 'bookmarks' ? 'bg-white dark:bg-[#1c212b] shadow-sm' : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    {tr(uiLang, 'saved.bookmarks')} ({bookmarkedItems.length})
-                  </button>
                 </div>
               </div>
 
-              {savedSubTab === 'offline' && (
-                offlineRecords.length > 0 ? (
-                  <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-                    {offlineRecords.map((rec) => {
-                      const cat = CATEGORY_MAP[rec.item.category];
-                      return (
-                        <div key={rec.item.id} className="flex items-center gap-2.5 px-3 py-2.5">
-                          <SafeImage
-                            src={rec.item.coverImageUrl || cat.defaultCover}
-                            alt={rec.item.title}
-                            category={rec.item.category}
-                            className="h-6 w-6 rounded-md object-cover shrink-0"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <h3 className="text-xs sm:text-sm font-semibold truncate leading-tight">{rec.item.title}</h3>
-                            <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">
-                              {cat.shortLabel} · {formatBytes(rec.sizeBytes) || 'Saved'}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              onClick={() => openSession(rec.item)}
-                              className="rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)]"
-                            >
-                              Play
-                            </button>
-                            <button
-                              onClick={() => void handleToggleOffline(rec.item)}
-                              className="p-1.5 text-slate-400 hover:text-red-500 transition-colors"
-                              aria-label="Remove offline copy"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
+              {offlineRecords.length > 0 ? (
+                <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+                  {offlineRecords.map((rec) => {
+                    const cat = CATEGORY_MAP[normalizeContentCategory(rec.item.category)];
+                    return (
+                      <div key={rec.item.id} className="flex items-center gap-2.5 px-3 py-2.5">
+                        <SafeImage
+                          src={rec.item.coverImageUrl || cat.defaultCover}
+                          alt={rec.item.title}
+                          category={rec.item.category}
+                          className="h-6 w-6 rounded-md object-cover shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <h3 className="text-xs sm:text-sm font-semibold truncate leading-tight">{rec.item.title}</h3>
+                          <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">
+                            {cat.shortLabel} · {formatBytes(rec.sizeBytes) || 'Saved'}
+                          </p>
                         </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center text-sm text-slate-500">
-                    No sessions saved offline yet. Tap <strong>Save offline</strong> on any audio, video, or resource to play it without internet on Android.
-                  </div>
-                )
-              )}
-
-              {savedSubTab === 'bookmarks' && (
-                bookmarkedItems.length > 0 ? (
-                  <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-                    {bookmarkedItems.map(({ item, isFallback }) => {
-                      const normCat = normalizeContentCategory(item.category);
-                      const cat = CATEGORY_MAP[normCat];
-                      return (
-                        <div key={item.id} className="flex items-center gap-2.5 px-3 py-2.5">
-                          <SafeImage
-                            src={item.coverImageUrl || cat.defaultCover}
-                            alt={item.title}
-                            category={normCat}
-                            className="h-6 w-6 rounded-md object-cover shrink-0"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <h3 className="text-xs sm:text-sm font-semibold truncate leading-tight">{item.title}</h3>
-                            <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">
-                              {cat.shortLabel} · {item.publishDate}
-                              {isFallback ? ' · Metadata saved' : ''}
-                            </p>
-                          </div>
-                          {!isFallback && (
-                            <button
-                              onClick={() => openSession(item)}
-                              className="rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)]"
-                            >
-                              {tr(uiLang, 'common.open')}
-                            </button>
-                          )}
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
-                            onClick={() => void handleToggleBookmark(item)}
-                            className="flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                            aria-label="Remove bookmark"
-                            title="Remove bookmark"
+                            onClick={() => openSession(rec.item)}
+                            className="rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)]"
+                          >
+                            Play
+                          </button>
+                          <button
+                            onClick={() => void handleToggleOffline(rec.item)}
+                            className="p-1.5 text-slate-400 hover:text-red-500 transition-colors"
+                            aria-label="Remove offline copy"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center text-sm text-slate-500">
-                    {!authReady
-                      ? 'Loading bookmarks…'
-                      : user
-                        ? 'No bookmarks yet. Tap the bookmark icon on any session to save it here.'
-                        : 'Sign in from Settings to sync your bookmarks across devices.'}
-                  </div>
-                )
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 p-12 text-center text-sm text-slate-500">
+                  No sessions saved offline yet. Tap <strong>Save offline</strong> on any audio, video, or resource to play it without internet on Android.
+                </div>
               )}
             </motion.div>
           )}
@@ -2340,38 +2165,6 @@ function RighteousLivingApp() {
         }}
         onOpenBibleRef={openBibleRef}
       />
-      {/* Today's Page Power Suite Modals */}
-      <FileExplorerModal
-        open={explorerOpen}
-        onClose={() => setExplorerOpen(false)}
-        onNotice={showToast}
-      />
-      <AudioTranscriberModal
-        open={transcriberOpen}
-        onClose={() => setTranscriberOpen(false)}
-        onNotice={showToast}
-      />
-      <AiChatbotModal
-        open={chatbotOpen}
-        onClose={() => setChatbotOpen(false)}
-        onNotice={showToast}
-      />
-      <MatatuGameModal
-        open={matatuOpen}
-        onClose={() => setMatatuOpen(false)}
-        soundEffectsEnabled={prefs.soundEffects !== false}
-      />
-      <TextToSpeechModal
-        open={ttsOpen}
-        onClose={() => setTtsOpen(false)}
-        onNotice={showToast}
-      />
-      <FreeUploadGuideModal
-        open={freeHostOpen}
-        onClose={() => setFreeHostOpen(false)}
-        onOpenBrowser={(url, title) => openInAppBrowser(url, title)}
-        onNotice={showToast}
-      />
     </div>
   );
 }
@@ -2380,7 +2173,6 @@ export default function App() {
   return (
     <ErrorBoundary>
       <RighteousLivingApp />
-      <InAppBrowserHost />
     </ErrorBoundary>
   );
 }

@@ -878,19 +878,6 @@ export function SettingsView({
         <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-4">
           <label className="flex items-center justify-between gap-4 cursor-pointer">
             <div>
-              <p className="text-sm font-medium">Desktop Mode by Default (In-App Browser)</p>
-              <p className="text-xs text-slate-500">Always open websites like GRN &amp; Digital Bible Society as full desktop pages</p>
-            </div>
-            <input
-              type="checkbox"
-              checked={prefs.browserDesktopMode !== false}
-              onChange={(e) => onUpdatePrefs({ browserDesktopMode: e.target.checked })}
-              className="h-5 w-5 rounded accent-[var(--accent)]"
-            />
-          </label>
-
-          <label className="flex items-center justify-between gap-4 cursor-pointer">
-            <div>
               <p className="text-sm font-medium">Keep Screen Awake</p>
               <p className="text-xs text-slate-500">Prevents screen lock while reading, praying, or playing media</p>
             </div>
@@ -898,19 +885,6 @@ export function SettingsView({
               type="checkbox"
               checked={Boolean(prefs.keepScreenAwake)}
               onChange={(e) => onUpdatePrefs({ keepScreenAwake: e.target.checked })}
-              className="h-5 w-5 rounded accent-[var(--accent)]"
-            />
-          </label>
-
-          <label className="flex items-center justify-between gap-4 cursor-pointer">
-            <div>
-              <p className="text-sm font-medium">Game Card Sound Effects</p>
-              <p className="text-xs text-slate-500">Subtle card flip clicks inside Matatu (no background music)</p>
-            </div>
-            <input
-              type="checkbox"
-              checked={prefs.soundEffects !== false}
-              onChange={(e) => onUpdatePrefs({ soundEffects: e.target.checked })}
               className="h-5 w-5 rounded accent-[var(--accent)]"
             />
           </label>
@@ -927,9 +901,7 @@ export function SettingsView({
                   fontSize: DEFAULT_PREFS.fontSize,
                   uiLanguage: 'en',
                   uiFont: 'dm-sans',
-                  browserDesktopMode: true,
                   keepScreenAwake: false,
-                  soundEffects: true,
                 });
                 onNotice?.('UI preferences reset to defaults.');
               }}

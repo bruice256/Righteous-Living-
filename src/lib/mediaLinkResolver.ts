@@ -86,20 +86,20 @@ export function resolveMediaLink(rawInput: string | undefined | null): ResolvedM
 
   const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
 
-  // 1. Google Drive -> direct stream + preview embed fallback
+  // 1. Google Drive -> direct stream (via proxy) + preview embed fallback
   if (host === 'drive.google.com' || host === 'drive.usercontent.google.com') {
     const fileId = extractGoogleDriveId(parsed);
     if (fileId) {
-      const directUrl = `https://drive.google.com/uc?export=download&id=${fileId}`;
+      const directUrl = `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t`;
       const embedUrl = `https://drive.google.com/file/d/${fileId}/preview`;
       return {
         originalUrl,
         url: directUrl,
         embedUrl,
-        mode: 'embed',
+        mode: 'direct',
         provider: 'Google Drive',
         converted: originalUrl !== directUrl,
-        note: 'Converted Google Drive link for in-app playback (ensure sharing is set to "Anyone with the link").',
+        note: 'Converted Google Drive link for direct in-app playback (ensure sharing is set to "Anyone with the link").',
       };
     }
   }
@@ -148,10 +148,10 @@ export function resolveMediaLink(rawInput: string | undefined | null): ResolvedM
     }
   }
 
-  // 4. YouTube -> privacy-enhanced in-app embed player
+  // 4. YouTube -> privacy-enhanced in-app embed player (default to highest HD quality)
   const ytId = extractYouTubeId(parsed);
   if (ytId) {
-    const embedUrl = `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&modestbranding=1&playsinline=1`;
+    const embedUrl = `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&modestbranding=1&playsinline=1&vq=hd1080`;
     return {
       originalUrl,
       url: originalUrl,
@@ -164,11 +164,11 @@ export function resolveMediaLink(rawInput: string | undefined | null): ResolvedM
     };
   }
 
-  // 5. Vimeo -> official player embed
+  // 5. Vimeo -> official player embed (default to 1080p)
   if (host === 'vimeo.com' || host === 'player.vimeo.com') {
     const vm = parsed.pathname.match(/\/(?:video\/)?(\d{5,15})/);
     if (vm) {
-      const embedUrl = `https://player.vimeo.com/video/${vm[1]}`;
+      const embedUrl = `https://player.vimeo.com/video/${vm[1]}?quality=1080p`;
       return {
         originalUrl,
         url: originalUrl,
@@ -232,10 +232,10 @@ export function resolveMediaLink(rawInput: string | undefined | null): ResolvedM
     return {
       originalUrl,
       url: originalUrl,
-      mode: 'browser',
+      mode: 'direct',
       provider: 'OneDrive',
       converted: false,
-      note: 'OneDrive share pages open inside the In-App Browser. For direct audio/video streaming, prefer Internet Archive, Dropbox (raw=1), or GitHub.',
+      note: 'OneDrive link prepared for in-app streaming. For fastest playback, prefer Internet Archive, Dropbox (raw=1), or Google Drive.',
     };
   }
 
@@ -247,7 +247,7 @@ export function resolveMediaLink(rawInput: string | undefined | null): ResolvedM
       mode: 'mega',
       provider: 'MEGA',
       converted: false,
-      note: 'MEGA encrypts every file, so browsers cannot stream it as a raw audio/video link. It will open inside the In-App Browser; use Internet Archive, Dropbox, or Google Drive for direct streaming.',
+      note: 'MEGA encrypts every file, so apps cannot stream it as a raw audio/video link. Use Internet Archive, Dropbox, or Google Drive for direct in-app playback.',
     };
   }
 
@@ -260,10 +260,10 @@ export function resolveMediaLink(rawInput: string | undefined | null): ResolvedM
         originalUrl,
         url: originalUrl,
         embedUrl,
-        mode: 'embed',
+        mode: 'direct',
         provider: 'Internet Archive',
         converted: true,
-        note: 'Internet Archive item will play embedded right inside the app (or paste the /download/... link for direct audio/video).',
+        note: 'Internet Archive item will be resolved to its direct video/audio stream inside the app player.',
       };
     }
     return {
@@ -276,7 +276,7 @@ export function resolveMediaLink(rawInput: string | undefined | null): ResolvedM
     };
   }
 
-  // 11. Dailymotion -> embed
+  // 11. Dailymotion -> embed (default to 1080p)
   if (host === 'dailymotion.com' || host === 'dai.ly') {
     const dm = host === 'dai.ly'
       ? parsed.pathname.match(/^\/([a-zA-Z0-9]+)/)
@@ -285,7 +285,7 @@ export function resolveMediaLink(rawInput: string | undefined | null): ResolvedM
       return {
         originalUrl,
         url: originalUrl,
-        embedUrl: `https://www.dailymotion.com/embed/video/${dm[1]}`,
+        embedUrl: `https://www.dailymotion.com/embed/video/${dm[1]}?quality=1080`,
         mode: 'embed',
         provider: 'Dailymotion',
         converted: true,
@@ -304,4 +304,63 @@ export function resolveMediaLink(rawInput: string | undefined | null): ResolvedM
     converted: false,
     inferredMediaType: inferTypeFromUrl(originalUrl),
   };
+}
+
+export type VideoQualityChoice = 'max' | '2160' | '1440' | '1080' | '720' | '480' | '360';
+
+/**
+ * Updates supported embed player URLs (YouTube, Vimeo, Dailymotion) with the chosen quality hint.
+ * Defaults to highest quality (1080p).
+ */
+export function applyEmbedQuality(
+  embedUrl: string | undefined,
+  provider: string | undefined,
+  quality: VideoQualityChoice,
+): string | undefined {
+  if (!embedUrl) return embedUrl;
+  try {
+    const u = new URL(embedUrl);
+    if (provider === 'YouTube') {
+      const vqMap: Record<VideoQualityChoice, string> = {
+        max: 'hd1080',
+        '2160': 'highres',
+        '1440': 'hd1440',
+        '1080': 'hd1080',
+        '720': 'hd720',
+        '480': 'large',
+        '360': 'medium',
+      };
+      u.searchParams.set('vq', vqMap[quality] || 'hd1080');
+      return u.toString();
+    }
+    if (provider === 'Vimeo') {
+      const qMap: Record<VideoQualityChoice, string> = {
+        max: '1080p',
+        '2160': '2160p',
+        '1440': '1440p',
+        '1080': '1080p',
+        '720': '720p',
+        '480': '540p',
+        '360': '360p',
+      };
+      u.searchParams.set('quality', qMap[quality] || '1080p');
+      return u.toString();
+    }
+    if (provider === 'Dailymotion') {
+      const qMap: Record<VideoQualityChoice, string> = {
+        max: '1080',
+        '2160': '1080',
+        '1440': '1080',
+        '1080': '1080',
+        '720': '720',
+        '480': '480',
+        '360': '380',
+      };
+      u.searchParams.set('quality', qMap[quality] || '1080');
+      return u.toString();
+    }
+    return embedUrl;
+  } catch {
+    return embedUrl;
+  }
 }

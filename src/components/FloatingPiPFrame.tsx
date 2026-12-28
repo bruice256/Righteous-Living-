@@ -20,7 +20,7 @@ export interface PiPRect {
   height: number;
 }
 
-const CONTROLS_AUTO_HIDE_MS = 4000;
+const CONTROLS_AUTO_HIDE_MS = 3000;
 const EDGE_MARGIN = 10;
 
 function getViewportBounds() {
@@ -105,6 +105,9 @@ interface FloatingPiPControlsOverlayProps {
   onNativePiP: () => void;
   onExpand: () => void;
   onClose: () => void;
+  captionText?: string;
+  captionHighlight?: { text: string; active: boolean; spoken: boolean }[];
+  showCaptions?: boolean;
   children?: ReactNode;
 }
 
@@ -134,6 +137,9 @@ export function FloatingPiPFrame({
   onNativePiP,
   onExpand,
   onClose,
+  captionText,
+  captionHighlight,
+  showCaptions = true,
   children,
 }: FloatingPiPControlsOverlayProps) {
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -301,10 +307,12 @@ export function FloatingPiPFrame({
   return (
     <div
       style={{
-        left: `${rect.x}px`,
-        top: `${rect.y}px`,
+        left: 0,
+        top: 0,
+        transform: `translate3d(${rect.x}px, ${rect.y}px, 0)`,
         width: `${rect.width}px`,
         height: `${rect.height}px`,
+        willChange: 'transform',
       }}
       onPointerDown={handleSurfacePointerDown}
       onPointerMove={handlePointerMove}
@@ -319,6 +327,37 @@ export function FloatingPiPFrame({
       {/* Content slot (audio cover art / visual backdrop; video itself sits cleanly behind at matching coordinates) */}
       {children}
 
+      {/* Live bottom caption bar in Picture-in-Picture mode (stays visible when controls auto-hide!) */}
+      {showCaptions && Boolean(captionText || (captionHighlight && captionHighlight.length > 0)) && (
+        <div
+          className={`pointer-events-none absolute inset-x-1.5 z-20 flex justify-center transition-[bottom] duration-200 ${
+            controlsVisible ? 'bottom-8' : 'bottom-2'
+          }`}
+        >
+          <div className="max-w-full rounded-lg bg-black/78 px-2 py-0.5 text-center shadow-md">
+            <p className="text-[10px] leading-tight font-medium text-white line-clamp-2">
+              {captionHighlight && captionHighlight.length > 1
+                ? captionHighlight.map((ph, idx) => (
+                    <span
+                      key={idx}
+                      className={
+                        ph.active
+                          ? 'text-amber-300 font-semibold'
+                          : ph.spoken
+                            ? 'text-white'
+                            : 'text-white/75'
+                      }
+                    >
+                      {ph.text}
+                      {idx < captionHighlight.length - 1 ? ' ' : ''}
+                    </span>
+                  ))
+                : captionText}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Always-subtle thin rainbow progress bar along very bottom edge */}
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-white/20 z-20">
         <div
@@ -330,11 +369,11 @@ export function FloatingPiPFrame({
         />
       </div>
 
-      {/* Tap-to-show Controls Overlay (auto-hides after 4s while playing) */}
+      {/* Tap-to-show Controls Overlay (auto-hides after 3s while playing) */}
       <div
-        className={`absolute inset-0 z-30 flex flex-col justify-between transition-opacity duration-300 ${
+        className={`absolute inset-0 z-30 flex flex-col justify-between transition-opacity duration-200 ${
           controlsVisible
-            ? 'opacity-100 pointer-events-auto bg-gradient-to-b from-black/65 via-black/30 to-black/75'
+            ? 'opacity-100 pointer-events-auto bg-gradient-to-b from-black/65 via-black/25 to-black/75'
             : 'opacity-0 pointer-events-none'
         }`}
       >

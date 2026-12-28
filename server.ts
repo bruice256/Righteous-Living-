@@ -8,28 +8,9 @@ import net from 'net';
 import multer from 'multer';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import JSZip from 'jszip';
-import { GoogleGenAI } from '@google/genai';
 import 'dotenv/config';
 
 const PORT = Number(process.env.PORT || 3000);
-
-// Shared server-side Gemini clients (never exposed to browser)
-const geminiAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
-
-// Audio transcription (gemini-3.5-transcribe) & TTS (gemini-3.8-flash*-tts) require v1beta
-const audioAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
-
-const transcribeUpload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 32 * 1024 * 1024 },
-});
 const ROOT_DIR = process.cwd();
 const UPLOADS_DIR = path.resolve(ROOT_DIR, 'uploads');
 const DIST_DIR = path.resolve(ROOT_DIR, 'dist');
@@ -585,9 +566,101 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
     throw new Error('Too many redirects.');
   };
 
-  // Stream public media/files cleanly with CORS for Save Offline & in-app downloads
+  interface ArchiveQualityOption {
+    id: string;
+    label: string;
+    height: number;
+    sizeBytes: number;
+    url: string;
+  }
+
+  const resolveArchiveMediaOptions = async (itemId: string): Promise<{
+    videos: ArchiveQualityOption[];
+    audioUrl: string;
+  }> => {
+    const metaUrl = `https://archive.org/metadata/${encodeURIComponent(itemId)}`;
+    await assertSafePublicUrl(metaUrl);
+    const metaResp = await fetch(metaUrl, { headers: { 'User-Agent': 'Mozilla/5.0 Chrome/126.0.0.0' } });
+    if (!metaResp.ok) return { videos: [], audioUrl: '' };
+    const meta = (await metaResp.json()) as {
+      files?: { name?: string; format?: string; size?: string; height?: string | number; width?: string | number }[];
+    };
+    const files = Array.isArray(meta.files) ? meta.files : [];
+
+    const rawVideos = files
+      .filter((f) => f.name && /\.(mp4|m4v|webm)$/i.test(f.name))
+      .map((f) => {
+        const name = f.name as string;
+        const sizeBytes = Number(f.size || 0) || 0;
+        let height = Number(f.height || 0) || 0;
+        if (!height) {
+          const hm = name.match(/(?:^|[^0-9])(2160|1440|1080|720|540|480|360|240)p?(?:[^0-9]|$)/i);
+          if (hm) height = Number(hm[1]);
+        }
+        const url = `https://archive.org/download/${encodeURIComponent(itemId)}/${name.split('/').map(encodeURIComponent).join('/')}`;
+        const isDerivative = /\.ia\.mp4$/i.test(name);
+        return { name, height, sizeBytes, url, isDerivative };
+      })
+      // Sort highest resolution first, then larger file size (higher bitrate), preferring original non-derivative MP4s
+      .sort((a, b) => {
+        if (b.height !== a.height) return b.height - a.height;
+        if (a.isDerivative !== b.isDerivative) return a.isDerivative ? 1 : -1;
+        return b.sizeBytes - a.sizeBytes;
+      });
+
+    // Deduplicate by resolution label while preserving highest bitrate file for each tier
+    const seen = new Set<string>();
+    const videos: ArchiveQualityOption[] = [];
+    for (const v of rawVideos) {
+      const label = v.height >= 2160 ? '4K' : v.height > 0 ? `${v.height}p` : videos.length === 0 ? 'Original' : `Alt ${videos.length + 1}`;
+      const dedupKey = v.height > 0 ? String(v.height) : v.name;
+      if (v.height > 0 && seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      videos.push({
+        id: v.height > 0 ? String(v.height) : 'max',
+        label,
+        height: v.height,
+        sizeBytes: v.sizeBytes,
+        url: v.url,
+      });
+    }
+
+    const audioFile = files.find((f) => f.name && /\.(mp3|m4a|ogg|opus|wav)$/i.test(f.name));
+    const audioUrl = audioFile?.name
+      ? `https://archive.org/download/${encodeURIComponent(itemId)}/${audioFile.name.split('/').map(encodeURIComponent).join('/')}`
+      : '';
+
+    return { videos, audioUrl };
+  };
+
+  // Return available video quality options (highest quality first) for multi-resolution sources (e.g. Internet Archive)
+  app.get('/api/media-qualities', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Missing url parameter.', options: [] });
+      return;
+    }
+    try {
+      await assertSafePublicUrl(rawUrl);
+      const itemMatch = rawUrl.match(/^https?:\/\/(?:www\.)?archive\.org\/details\/([^/?#]+)/i);
+      if (itemMatch?.[1]) {
+        const { videos } = await resolveArchiveMediaOptions(itemMatch[1]);
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.json({ options: videos });
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.json({ options: [] });
+    } catch {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.json({ options: [] });
+    }
+  });
+
+  // Stream public media/files cleanly with CORS, Range seeking & highest-quality default selection
   app.get('/api/media-proxy', async (req: Request, res: Response) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const requestedQuality = typeof req.query.quality === 'string' ? req.query.quality.trim().toLowerCase() : 'max';
     if (!rawUrl) {
       res.status(400).json({ error: 'Missing url parameter.' });
       return;
@@ -596,6 +669,32 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
       let current = rawUrl;
       const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
       let resp: globalThis.Response | null = null;
+
+      // Fast-path Internet Archive /details/<id> directly to highest-quality (or user-selected) video/audio stream
+      const archivePreMatch = current.match(/^https?:\/\/(?:www\.)?archive\.org\/details\/([^/?#]+)/i);
+      if (archivePreMatch?.[1]) {
+        const { videos, audioUrl } = await resolveArchiveMediaOptions(archivePreMatch[1]);
+        let chosenUrl = '';
+        if (videos.length > 0) {
+          if (requestedQuality && requestedQuality !== 'max') {
+            const targetH = Number.parseInt(requestedQuality, 10);
+            if (Number.isFinite(targetH)) {
+              const exact = videos.find((v) => v.height === targetH);
+              const closestBelow = videos.find((v) => v.height > 0 && v.height <= targetH);
+              chosenUrl = (exact || closestBelow || videos[0]).url;
+            } else {
+              chosenUrl = videos[0].url;
+            }
+          } else {
+            chosenUrl = videos[0].url;
+          }
+        } else if (audioUrl) {
+          chosenUrl = audioUrl;
+        }
+        if (chosenUrl) {
+          current = chosenUrl;
+        }
+      }
 
       for (let hop = 0; hop <= 6; hop++) {
         await assertSafePublicUrl(current);
@@ -624,41 +723,142 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
       }
 
       const contentType = resp.headers.get('content-type') || 'application/octet-stream';
-      const contentLen = resp.headers.get('content-length');
-      const contentRange = resp.headers.get('content-range');
-      const acceptRanges = resp.headers.get('accept-ranges');
 
       // If Google Drive returns an HTML virus-scan confirmation page, extract the confirm link once
-      if (contentType.toLowerCase().includes('text/html') && /drive\.google\.com|googleusercontent\.com/i.test(current)) {
-        const html = await resp.text();
-        const confirmMatch = html.match(/href="([^"]*confirm=[^"]+)"/i) || html.match(/action="([^"]*drive\.usercontent\.google\.com[^"]+)"/i);
-        if (confirmMatch) {
-          const nextUrl = new URL(confirmMatch[1].replace(/&amp;/g, '&'), current).href;
-          await assertSafePublicUrl(nextUrl);
+      // If a generic HTTPS webpage is passed, extract the highest-quality direct video/audio URL
+      if (contentType.toLowerCase().includes('text/html')) {
+        if (/drive\.google\.com|googleusercontent\.com/i.test(current)) {
+          const html = await resp.text();
+          const confirmMatch =
+            html.match(/href="([^"]*confirm=[^"]+)"/i) ||
+            html.match(/action="([^"]*drive\.usercontent\.google\.com[^"]+)"/i);
+          let nextUrl = confirmMatch ? new URL(confirmMatch[1].replace(/&amp;/g, '&'), current).href : '';
+          if (!nextUrl) {
+            const uuidMatch = html.match(/name="uuid"\s+value="([^"]+)"/i);
+            const idMatch = current.match(/[?&]id=([a-zA-Z0-9_-]{10,})/) || html.match(/name="id"\s+value="([a-zA-Z0-9_-]{10,})"/i);
+            if (idMatch?.[1]) {
+              nextUrl = `https://drive.usercontent.google.com/download?id=${idMatch[1]}&export=download&confirm=t${uuidMatch?.[1] ? `&uuid=${encodeURIComponent(uuidMatch[1])}` : ''}`;
+            }
+          }
+          if (nextUrl) {
+            await assertSafePublicUrl(nextUrl);
+            const headers: Record<string, string> = {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              Accept: '*/*',
+            };
+            if (rangeHeader) headers.Range = rangeHeader;
+            resp = await fetch(nextUrl, { headers });
+            current = nextUrl;
+          } else {
+            res.status(415).json({ error: 'Upstream returned a webpage instead of a direct media stream.' });
+            return;
+          }
+        } else {
+          // Generic HTTPS webpage: attempt to extract og:video / <video> / <source> / <audio> / direct media file URL
+          const html = await resp.text();
+          const candidates: string[] = [];
+          const pushMatches = (regex: RegExp) => {
+            const matches = html.matchAll(regex);
+            for (const m of matches) {
+              if (m?.[1]) candidates.push(m[1].replace(/&amp;/g, '&').trim());
+            }
+          };
+          pushMatches(/<meta[^>]+property=["']og:video:secure_url["'][^>]+content=["']([^"']+)["']/gi);
+          pushMatches(/<meta[^>]+property=["']og:video(?::url)?["'][^>]+content=["']([^"']+)["']/gi);
+          pushMatches(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:video(?::secure_url|:url)?["']/gi);
+          pushMatches(/<video[^>]+src=["']([^"']+)["']/gi);
+          pushMatches(/<source[^>]+src=["']([^"']+\.(?:mp4|m4v|webm|mov|mp3|m4a|ogg|wav|opus)[^"']*)["']/gi);
+          pushMatches(/<audio[^>]+src=["']([^"']+)["']/gi);
+          pushMatches(/["'](https?:\/\/[^"'\\]+\.(?:mp4|m4v|webm|mp3|m4a|ogg|opus)(?:\?[^"'\\]*)?)["']/gi);
+
+          // Score candidates so 1080p/720p/HD links beat low-res previews by default
+          const scoreUrl = (u: string): number => {
+            const l = u.toLowerCase();
+            if (/2160|4k/.test(l)) return 2160;
+            if (/1440/.test(l)) return 1440;
+            if (/1080/.test(l)) return 1080;
+            if (/720|hd/.test(l)) return 720;
+            if (/540/.test(l)) return 540;
+            if (/480/.test(l)) return 480;
+            if (/360/.test(l)) return 360;
+            if (/240|thumb|preview|low/.test(l)) return 240;
+            return 600;
+          };
+
+          const validAbs = candidates
+            .map((rawCand) => {
+              try {
+                const abs = new URL(rawCand, current).href;
+                return /^https?:\/\//i.test(abs) ? abs : '';
+              } catch {
+                return '';
+              }
+            })
+            .filter(Boolean)
+            .sort((a, b) => scoreUrl(b) - scoreUrl(a));
+
+          const resolvedStream = validAbs[0] || '';
+          if (!resolvedStream) {
+            res.status(415).json({ error: 'Could not extract a direct audio/video stream from this webpage.' });
+            return;
+          }
+          await assertSafePublicUrl(resolvedStream);
           const headers: Record<string, string> = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
             Accept: '*/*',
+            Referer: current,
           };
           if (rangeHeader) headers.Range = rangeHeader;
-          resp = await fetch(nextUrl, { headers });
-        } else {
-          res.status(415).json({ error: 'Upstream returned a webpage instead of a direct media stream.' });
-          return;
+          resp = await fetch(resolvedStream, { headers });
+          current = resolvedStream;
         }
       }
 
-      const finalContentType = resp.headers.get('content-type') || contentType;
+      if (!resp.ok) {
+        res.status(resp.status).json({ error: 'Could not stream the resolved media URL.' });
+        return;
+      }
+
+      let finalContentType = resp.headers.get('content-type') || contentType;
+      if (finalContentType.toLowerCase().includes('text/html')) {
+        res.status(415).json({ error: 'Upstream returned HTML instead of a direct media stream.' });
+        return;
+      }
+      // Help Android Chrome play octet-stream videos/audios returned by Google Drive / CDNs
+      if (finalContentType.toLowerCase().includes('octet-stream')) {
+        const lower = current.toLowerCase();
+        if (lower.includes('.mp3')) finalContentType = 'audio/mpeg';
+        else if (lower.includes('.m4a')) finalContentType = 'audio/mp4';
+        else if (lower.includes('.ogg') || lower.includes('.opus')) finalContentType = 'audio/ogg';
+        else if (lower.includes('.wav')) finalContentType = 'audio/wav';
+        else if (lower.includes('.webm')) finalContentType = 'video/webm';
+        else if (lower.includes('.mov')) finalContentType = 'video/quicktime';
+        else finalContentType = 'video/mp4';
+      }
+
+      const finalLen = resp.headers.get('content-length');
+      const finalRange = resp.headers.get('content-range');
+      const finalAcceptRanges = resp.headers.get('accept-ranges');
+
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Content-Type', finalContentType);
-      res.setHeader('Accept-Ranges', acceptRanges || 'bytes');
-      if (contentLen) res.setHeader('Content-Length', contentLen);
-      if (contentRange) res.setHeader('Content-Range', contentRange);
+      res.setHeader('Accept-Ranges', finalAcceptRanges || 'bytes');
+      if (finalLen) res.setHeader('Content-Length', finalLen);
+      if (finalRange) res.setHeader('Content-Range', finalRange);
       if (req.query.download === '1') {
-        const fileName = path.basename(new URL(rawUrl).pathname || 'download').replace(/[^a-zA-Z0-9._-]/g, '_') || 'download';
+        const fileName = path.basename(new URL(current).pathname || 'download').replace(/[^a-zA-Z0-9._-]/g, '_') || 'download';
         res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
       }
 
       res.status(resp.status);
+      if (req.method === 'HEAD') {
+        if (resp.body) {
+          void resp.body.cancel().catch(() => {});
+        }
+        res.end();
+        return;
+      }
+
       if (resp.body) {
         const { Readable } = await import('stream');
         const nodeStream = Readable.fromWeb(resp.body as unknown as import('stream/web').ReadableStream);
@@ -676,423 +876,6 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
       if (!res.headersSent) {
         res.status(502).json({ error: err instanceof Error ? err.message : 'Proxy fetch failed.' });
       }
-    }
-  });
-
-  // ---------- Gemini AI Server Routes (Ask Anything Chat, Audio Transcriber, Realistic TTS) ----------
-  const formatGeminiError = (err: unknown): { status: number; message: string } => {
-    const raw = err instanceof Error ? err.message : String(err);
-    if (!process.env.GEMINI_API_KEY) {
-      return {
-        status: 500,
-        message: 'Gemini API key is not configured yet. Please check Settings > Secrets.',
-      };
-    }
-    if (/API_KEY_INVALID|PERMISSION_DENIED|403/i.test(raw)) {
-      return {
-        status: 403,
-        message: 'Please check your Gemini API key in Settings > Secrets.',
-      };
-    }
-    if (/RESOURCE_EXHAUSTED|429|quota/i.test(raw)) {
-      return {
-        status: 429,
-        message: 'Gemini API rate limit reached briefly. Wait a few seconds and try again.',
-      };
-    }
-    return { status: 502, message: raw.slice(0, 260) || 'Gemini request failed.' };
-  };
-
-  // Multi-turn streaming AI Chatbot (Ask Anything, like ChatGPT)
-  app.post('/api/gemini/chat', async (req: Request, res: Response) => {
-    try {
-      const body = req.body as {
-        messages?: { role: 'user' | 'model'; text: string }[];
-        systemInstruction?: string;
-        thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
-        speedMode?: 'instant' | 'deep';
-      };
-      const messages = Array.isArray(body.messages) ? body.messages : [];
-      const cleanMessages = messages
-        .filter((m) => m && typeof m.text === 'string' && m.text.trim())
-        .slice(-20);
-      if (cleanMessages.length === 0) {
-        res.status(400).json({ error: 'Message text is required.' });
-        return;
-      }
-
-      const systemInstruction =
-        typeof body.systemInstruction === 'string' && body.systemInstruction.trim()
-          ? body.systemInstruction.trim().slice(0, 2000)
-          : 'You are a brilliant, warm, crystal-clear AI assistant built into Righteous Living. Answer any question in the world accurately, clearly, and helpfully using clean Markdown formatting.';
-
-      // Default to ultra-fast gemini-3.5-flash-lite (<1s first token); use gemini-helium only when deep reasoning is chosen
-      const useDeep = body.speedMode === 'deep';
-      const modelId = useDeep ? 'gemini-helium' : 'gemini-3.5-flash-lite';
-      const allowedLevels = new Set(['minimal', 'low', 'medium', 'high']);
-      const thinkingLevel = useDeep && allowedLevels.has(body.thinkingLevel || '') ? body.thinkingLevel : undefined;
-
-      const replayInput = cleanMessages.map((m) =>
-        m.role === 'model'
-          ? { type: 'model_output' as const, content: [{ type: 'text' as const, text: m.text.slice(0, 12000) }] }
-          : { type: 'user_input' as const, content: [{ type: 'text' as const, text: m.text.slice(0, 12000) }] },
-      );
-
-      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-      res.setHeader('Connection', 'keep-alive');
-      res.setHeader('X-Accel-Buffering', 'no');
-      res.flushHeaders?.();
-      res.write(': connected\n\n');
-
-      const heartbeat = setInterval(() => {
-        if (!res.writableEnded) res.write(': ping\n\n');
-      }, 4000);
-
-      try {
-        const stream = await geminiAi.interactions.create({
-          model: modelId,
-          input: replayInput.length === 1 ? cleanMessages[0].text.slice(0, 12000) : replayInput,
-          system_instruction: systemInstruction,
-          ...(thinkingLevel ? { generation_config: { thinking_level: thinkingLevel } } : {}),
-          stream: true,
-          store: false,
-        });
-
-        let sentAny = false;
-        for await (const event of stream) {
-          if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
-            sentAny = true;
-            res.write(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`);
-          }
-        }
-        if (!sentAny) {
-          res.write(`data: ${JSON.stringify({ error: 'No response text was generated. Please try again.' })}\n\n`);
-        }
-        res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-        res.end();
-      } finally {
-        clearInterval(heartbeat);
-      }
-    } catch (err) {
-      const info = formatGeminiError(err);
-      if (!res.headersSent) {
-        res.status(info.status).json({ error: info.message });
-      } else {
-        res.write(`data: ${JSON.stringify({ error: info.message })}\n\n`);
-        res.end();
-      }
-    }
-  });
-
-  // Normalize browser/Android audio MIME types for Gemini transcription
-  const normalizeAudioMime = (rawMime: string | undefined, fileName: string | undefined): string => {
-    const m = (rawMime || '').toLowerCase().trim();
-    const ext = (fileName || '').split('.').pop()?.toLowerCase() || '';
-    if (m === 'audio/mpeg' || m === 'audio/mp3' || ext === 'mp3') return 'audio/mp3';
-    if (m === 'audio/x-m4a' || m === 'audio/m4a' || m === 'audio/mp4' || ext === 'm4a') return 'audio/mp4';
-    if (m === 'audio/x-wav' || m === 'audio/wave' || m === 'audio/wav' || ext === 'wav') return 'audio/wav';
-    if (m === 'audio/x-flac' || m === 'audio/flac' || ext === 'flac') return 'audio/flac';
-    if (m === 'audio/ogg' || m === 'audio/opus' || ext === 'ogg' || ext === 'opus') return 'audio/ogg';
-    if (m === 'audio/aac' || m === 'audio/x-aac' || ext === 'aac') return 'audio/aac';
-    if (m.startsWith('audio/webm') || ext === 'webm') return 'audio/webm';
-    if (m.startsWith('video/mp4') || ext === 'mp4') return 'video/mp4';
-    if (m.startsWith('video/webm')) return 'video/webm';
-    if (m.startsWith('audio/') || m.startsWith('video/')) return m.split(';')[0];
-    return 'audio/mp3';
-  };
-
-  // Fastest Gemini Audio-to-Text Transcriber (gemini-3.5-transcribe on v1beta)
-  app.post('/api/gemini/transcribe', transcribeUpload.single('file'), async (req: Request, res: Response) => {
-    try {
-      const file = req.file;
-      if (!file || !file.buffer?.length) {
-        res.status(400).json({ error: 'Please upload or record an audio file first.' });
-        return;
-      }
-      const includeTimestamps = String(req.body?.includeTimestamps ?? 'true') === 'true';
-      const speakerLabels = String(req.body?.speakerLabels ?? 'false') === 'true';
-      const languageHint = typeof req.body?.language === 'string' ? req.body.language.trim().slice(0, 60) : '';
-
-      const mimeType = normalizeAudioMime(file.mimetype, file.originalname);
-      const base64Data = file.buffer.toString('base64');
-
-      const instructions: string[] = ['Transcribe this audio accurately and completely with clean punctuation.'];
-      if (includeTimestamps) {
-        instructions.push('Prefix every paragraph or sentence group with a timestamp in [MM:SS] format.');
-      } else {
-        instructions.push('Do NOT include any timestamps or time codes.');
-      }
-      if (speakerLabels) {
-        instructions.push('Label speaker changes cleanly (e.g. Speaker 1:, Speaker 2:).');
-      }
-      if (languageHint && languageHint !== 'auto') {
-        instructions.push(`Primary language hint: ${languageHint}.`);
-      }
-
-      const interaction = await audioAi.interactions.create({
-        model: 'gemini-3.5-transcribe',
-        input: [
-          {
-            type: 'audio',
-            data: base64Data,
-            mime_type: mimeType,
-          },
-          {
-            type: 'text',
-            text: instructions.join(' '),
-          },
-        ],
-        store: false,
-      });
-
-      let transcript = (interaction.output_text || '').trim();
-      if (!transcript && Array.isArray(interaction.steps)) {
-        transcript = interaction.steps
-          .filter((s) => s.type === 'model_output' && Array.isArray((s as { content?: unknown[] }).content))
-          .flatMap((s) => ((s as { content?: { type?: string; text?: string }[] }).content || []))
-          .filter((c) => c?.type === 'text' && typeof c.text === 'string')
-          .map((c) => c.text!)
-          .join('\n')
-          .trim();
-      }
-      if (!transcript) {
-        res.status(502).json({ error: 'No clear speech was detected in this audio file. Try a clearer recording or shorter clip.' });
-        return;
-      }
-      res.json({ transcript });
-    } catch (err) {
-      console.error('[transcribe] error:', err instanceof Error ? err.message : String(err));
-      const info = formatGeminiError(err);
-      res.status(info.status).json({ error: info.message });
-    }
-  });
-
-  // Realistic Gemini Text-to-Speech — returns raw binary audio/wav (33% smaller, zero base64 JSON bloat)
-  app.post('/api/gemini/tts', async (req: Request, res: Response) => {
-    try {
-      const body = req.body as {
-        text?: string;
-        voice?: string;
-        language?: string;
-        style?: string;
-        model?: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts';
-      };
-      const text = typeof body.text === 'string' ? body.text.trim() : '';
-      if (!text) {
-        res.status(400).json({ error: 'Text is required for speech generation.' });
-        return;
-      }
-      if (text.length > 5000) {
-        res.status(400).json({ error: 'Chunk too large. Split into chunks of up to 5000 characters.' });
-        return;
-      }
-
-      const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
-      const voice = allowedVoices.has(body.voice || '') ? body.voice! : 'Kore';
-      const language = typeof body.language === 'string' && body.language.trim() ? body.language.trim().slice(0, 16) : 'en-US';
-      const style = typeof body.style === 'string' && body.style.trim() ? body.style.trim().slice(0, 200) : '';
-      const selectedModel = body.model === 'gemini-3.8-flash-tts' ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts';
-
-      const interaction = await audioAi.interactions.create({
-        model: selectedModel,
-        input: [
-          {
-            type: 'text',
-            text,
-            ...(style
-              ? {
-                  annotations: [
-                    {
-                      type: 'speech_metadata' as const,
-                      style,
-                    },
-                  ],
-                }
-              : {}),
-          },
-        ],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [
-            {
-              language,
-              voice,
-            },
-          ],
-        },
-        store: false,
-      });
-
-      const audio = interaction.output_audio;
-      if (!audio?.data) {
-        res.status(502).json({ error: 'No audio was returned by the TTS engine for this text chunk.' });
-        return;
-      }
-      const wavBuf = Buffer.from(audio.data, 'base64');
-      res.setHeader('Content-Type', audio.mime_type || 'audio/wav');
-      res.setHeader('Content-Length', String(wavBuf.byteLength));
-      res.setHeader('Cache-Control', 'no-store');
-      res.status(200).send(wavBuf);
-    } catch (err) {
-      console.error('[tts] error:', err instanceof Error ? err.message : String(err));
-      const info = formatGeminiError(err);
-      res.status(info.status).json({ error: info.message });
-    }
-  });
-
-  // Self-sufficient in-app Desktop-Mode browser HTML proxy (keeps GRN, Digital Bible Society & ALL downloads inside the app)
-  const DESKTOP_UA =
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-  const MOBILE_UA =
-    'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
-
-  const fetchSafeBrowser = async (initialUrl: string, desktopMode: boolean, maxRedirects = 5): Promise<{ resp: globalThis.Response; finalUrl: string }> => {
-    let current = initialUrl;
-    for (let hop = 0; hop <= maxRedirects; hop++) {
-      await assertSafePublicUrl(current);
-      const resp = await fetch(current, {
-        redirect: 'manual',
-        headers: {
-          'User-Agent': desktopMode ? DESKTOP_UA : MOBILE_UA,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-        },
-      });
-      if (resp.status >= 300 && resp.status < 400) {
-        const loc = resp.headers.get('location');
-        if (!loc) return { resp, finalUrl: current };
-        current = new URL(loc, current).href;
-        continue;
-      }
-      return { resp, finalUrl: current };
-    }
-    throw new Error('Too many redirects.');
-  };
-
-  app.get('/api/browser-proxy', async (req: Request, res: Response) => {
-    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
-    const desktopMode = String(req.query.desktop ?? '1') !== '0';
-    if (!rawUrl) {
-      res.status(400).send('Missing url parameter.');
-      return;
-    }
-    try {
-      const { resp, finalUrl } = await fetchSafeBrowser(rawUrl, desktopMode);
-      const contentType = resp.headers.get('content-type') || '';
-
-      if (!contentType.toLowerCase().includes('text/html')) {
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        if (contentType) res.setHeader('Content-Type', contentType);
-        const buf = Buffer.from(await resp.arrayBuffer());
-        res.status(resp.status).send(buf);
-        return;
-      }
-
-      let html = await resp.text();
-      const safeBase = finalUrl.replace(/"/g, '&quot;');
-      const desktopViewportMeta =
-        '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" /><style>html,body{max-width:100% !important;overflow-x:hidden !important;box-sizing:border-box !important;}*,*::before,*::after{box-sizing:border-box;}img,video,iframe,svg,table,pre{max-width:100% !important;}</style>';
-
-      const injected = `
-<base href="${safeBase}" target="_self" />
-${desktopViewportMeta}
-<script>
-(function(){
-  var BASE = ${JSON.stringify(finalUrl)};
-  var DOWNLOAD_RE = /\\.(mp3|m4a|wav|ogg|aac|flac|opus|mp4|m4v|webm|mov|mkv|3gp|pdf|epub|zip|rar|7z|tar|gz|doc|docx|xls|xlsx|ppt|pptx|csv|txt|srt|vtt|lrc|apk)(\\?|#|$)/i;
-  var DL_PATH_RE = /([?&](download|dl|export|attachment)=1|\\/download\\/|\\/downloads\\/)/i;
-  function abs(u){ try { return new URL(u, BASE).href; } catch(e){ return ''; } }
-  function sendNav(u){ if (!u) return; window.parent.postMessage({ type: 'RL_BROWSER_NAV', url: u }, '*'); }
-  function sendDownload(u, name){ if (!u) return; window.parent.postMessage({ type: 'RL_BROWSER_DOWNLOAD', url: u, filename: name || '' }, '*'); }
-  function isDownloadUrl(u){ return DOWNLOAD_RE.test(u) || DL_PATH_RE.test(u); }
-
-  // Intercept window.open & dynamic downloads completely so Chrome never opens
-  window.open = function(u){
-    if (u) {
-      var full = abs(u);
-      if (isDownloadUrl(full)) sendDownload(full, (full.split('/').pop() || '').split('?')[0]);
-      else sendNav(full);
-    }
-    return null;
-  };
-
-  // Intercept programmatic anchor.click() used by GRN / Digital Bible Society download buttons
-  var origAnchorClick = HTMLAnchorElement.prototype.click;
-  HTMLAnchorElement.prototype.click = function(){
-    try {
-      var raw = this.getAttribute('href') || this.href || '';
-      var full = abs(raw);
-      if (full && /^https?:\\/\\//i.test(full)) {
-        if (this.hasAttribute('download') || isDownloadUrl(full)) {
-          sendDownload(full, this.getAttribute('download') || (full.split('/').pop() || '').split('?')[0]);
-          return;
-        }
-        sendNav(full);
-        return;
-      }
-    } catch(e){}
-    return origAnchorClick.apply(this, arguments);
-  };
-
-  document.addEventListener('click', function(ev){
-    var el = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
-    if (!el) return;
-    var raw = el.getAttribute('href') || '';
-    if (!raw || raw.charAt(0) === '#' || /^javascript:/i.test(raw) || /^mailto:/i.test(raw) || /^tel:/i.test(raw)) return;
-    var full = abs(raw);
-    if (!full || !/^https?:\\/\\//i.test(full)) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (el.hasAttribute('download') || isDownloadUrl(full)) {
-      sendDownload(full, el.getAttribute('download') || (full.split('/').pop() || '').split('?')[0]);
-    } else {
-      sendNav(full);
-    }
-  }, true);
-
-  document.addEventListener('submit', function(ev){
-    var form = ev.target;
-    if (!form || !form.tagName || form.tagName.toLowerCase() !== 'form') return;
-    var method = (form.getAttribute('method') || 'get').toLowerCase();
-    if (method !== 'get') return;
-    ev.preventDefault();
-    try {
-      var action = abs(form.getAttribute('action') || BASE);
-      var url = new URL(action);
-      var fd = new FormData(form);
-      fd.forEach(function(v, k){ if (typeof v === 'string') url.searchParams.set(k, v); });
-      sendNav(url.href);
-    } catch(e){}
-  }, true);
-
-  try {
-    if (document.title) {
-      window.parent.postMessage({ type: 'RL_BROWSER_TITLE', title: document.title, url: BASE }, '*');
-    }
-  } catch(e){}
-})();
-</script>`;
-
-      // Strip restrictive CSP and existing mobile viewport tags when desktop mode is enforced
-      html = html.replace(/<meta[^>]+http-equiv=["']?content-security-policy["']?[^>]*>/gi, '');
-      if (desktopMode) {
-        html = html.replace(/<meta[^>]+name=["']?viewport["']?[^>]*>/gi, '');
-      }
-      if (/<head[^>]*>/i.test(html)) {
-        html = html.replace(/<head([^>]*)>/i, `<head$1>${injected}`);
-      } else {
-        html = `${injected}${html}`;
-      }
-
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.removeHeader('X-Frame-Options');
-      res.removeHeader('Content-Security-Policy');
-      res.status(resp.status).send(html);
-    } catch (err) {
-      res.status(502).send(
-        `<!doctype html><html><body style="font-family:sans-serif;padding:24px;color:#334155;"><h3>Could not open this page in proxy mode</h3><p>${String(err instanceof Error ? err.message : 'Network error').replace(/</g, '&lt;')}</p><p>Tap <strong>Direct</strong> in the top bar to load it directly.</p></body></html>`,
-      );
     }
   });
 

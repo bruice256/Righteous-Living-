@@ -33,6 +33,7 @@ import {
   PictureInPicture2,
   Captions,
   FileText,
+  Settings2,
 } from 'lucide-react';
 import type {
   ContentItem,
@@ -46,6 +47,7 @@ import {
   formatDisplayDate,
   formatTime,
   isValidSafeHref,
+  normalizeContentCategory,
   resolveMediaUrl,
 } from '../types';
 import {
@@ -65,8 +67,7 @@ import { ScriptureText } from './ScriptureText';
 import type { BibleRefTarget } from '../lib/bibleRefParser';
 import { buildPhraseSegments, findActivePhraseIndex } from '../lib/phraseHighlight';
 import { getOfflineMediaBlob } from '../lib/offlineCache';
-import { resolveMediaLink } from '../lib/mediaLinkResolver';
-import { openInAppBrowser } from './InAppBrowserModal';
+import { resolveMediaLink, applyEmbedQuality, type VideoQualityChoice } from '../lib/mediaLinkResolver';
 import {
   FloatingPiPFrame,
   clampPiPRect,
@@ -212,16 +213,49 @@ export function SessionPlayerModal({
 
   const [proxyFallbackToEmbed, setProxyFallbackToEmbed] = useState(false);
   const [forceProxyStream, setForceProxyStream] = useState(false);
+  const [selectedQuality, setSelectedQuality] = useState<VideoQualityChoice>('max');
+  const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
+  const [nativeResLabel, setNativeResLabel] = useState<string>('');
+  const [qualityOptions, setQualityOptions] = useState<{ id: string; label: string; height: number; sizeBytes: number; url: string }[]>([]);
+  const pendingQualityRestoreRef = useRef<{ time: number; shouldPlay: boolean } | null>(null);
 
-  // Google Drive can stream natively through /api/media-proxy with HTTP Range support
-  const isGoogleDriveProxyCandidate = Boolean(
+  // Google Drive & Internet Archive /details/ stream natively through /api/media-proxy with HTTP Range support
+  const isServerExtractedCandidate = Boolean(
     !isChunkedMedia &&
       !offlineBlobUrl &&
-      linkInfo?.provider === 'Google Drive' &&
       linkInfo?.url &&
       /^https?:\/\//i.test(linkInfo.url) &&
+      (linkInfo.provider === 'Google Drive' ||
+        (linkInfo.provider === 'Internet Archive' && linkInfo.originalUrl.includes('/details/'))) &&
       !proxyFallbackToEmbed,
   );
+
+  // Fetch available real video resolutions for multi-resolution webpage links (e.g. Internet Archive)
+  useEffect(() => {
+    let active = true;
+    setQualityOptions([]);
+    if (
+      item.mediaType !== 'video' ||
+      isChunkedMedia ||
+      offlineBlobUrl ||
+      !linkInfo?.originalUrl ||
+      !(linkInfo.provider === 'Internet Archive' && linkInfo.originalUrl.includes('/details/'))
+    ) {
+      return;
+    }
+    void fetch(`/api/media-qualities?url=${encodeURIComponent(linkInfo.originalUrl)}`)
+      .then((r) => (r.ok ? r.json() : { options: [] }))
+      .then((data: { options?: { id: string; label: string; height: number; sizeBytes: number; url: string }[] }) => {
+        if (!active || !Array.isArray(data.options)) return;
+        setQualityOptions(data.options);
+      })
+      .catch(() => {
+        // Ignore quality probe errors; stream still defaults to highest quality
+      });
+    return () => {
+      active = false;
+    };
+  }, [item.mediaType, isChunkedMedia, offlineBlobUrl, linkInfo?.provider, linkInfo?.originalUrl]);
 
   const isExternalDirectUrl = Boolean(
     !isChunkedMedia &&
@@ -232,16 +266,24 @@ export function SessionPlayerModal({
       !linkInfo.url.startsWith(typeof window !== 'undefined' ? window.location.origin : ''),
   );
 
-  const shouldUseMediaProxy = Boolean(isGoogleDriveProxyCandidate || (forceProxyStream && isExternalDirectUrl));
+  const shouldUseMediaProxy = Boolean(isServerExtractedCandidate || (forceProxyStream && isExternalDirectUrl));
 
   const resolvedMediaUrl = useMemo(() => {
     if (isChunkedMedia) return chunkBlobUrl;
     if (offlineBlobUrl) return offlineBlobUrl;
     if (shouldUseMediaProxy && linkInfo?.url) {
-      return `/api/media-proxy?url=${encodeURIComponent(linkInfo.url)}`;
+      const qParam = item.mediaType === 'video' && selectedQuality !== 'max' ? `&quality=${encodeURIComponent(selectedQuality)}` : '&quality=max';
+      return `/api/media-proxy?url=${encodeURIComponent(linkInfo.url)}${qParam}`;
     }
     return linkInfo?.url || resolveMediaUrl(item.mediaUrl, prefs.backendBaseUrl);
-  }, [isChunkedMedia, chunkBlobUrl, offlineBlobUrl, shouldUseMediaProxy, linkInfo, item.mediaUrl, prefs.backendBaseUrl]);
+  }, [isChunkedMedia, chunkBlobUrl, offlineBlobUrl, shouldUseMediaProxy, linkInfo, item.mediaType, item.mediaUrl, prefs.backendBaseUrl, selectedQuality]);
+
+  const activeEmbedUrl = useMemo(() => {
+    if (!linkInfo?.embedUrl) return undefined;
+    return item.mediaType === 'video'
+      ? applyEmbedQuality(linkInfo.embedUrl, linkInfo.provider, selectedQuality)
+      : linkInfo.embedUrl;
+  }, [linkInfo?.embedUrl, linkInfo?.provider, item.mediaType, selectedQuality]);
 
   const resolvedDownloadUrl = useMemo(() => {
     if (isChunkedMedia) return chunkBlobUrl;
@@ -252,9 +294,9 @@ export function SessionPlayerModal({
   const isEmbedMode = Boolean(
     !isChunkedMedia &&
       !offlineBlobUrl &&
-      !isGoogleDriveProxyCandidate &&
-      linkInfo?.mode === 'embed' &&
-      linkInfo.embedUrl,
+      !isServerExtractedCandidate &&
+      (proxyFallbackToEmbed || linkInfo?.mode === 'embed') &&
+      linkInfo?.embedUrl,
   );
   const isBrowserOnlyLink = Boolean(!isChunkedMedia && !offlineBlobUrl && (linkInfo?.mode === 'mega' || linkInfo?.mode === 'browser'));
 
@@ -266,6 +308,8 @@ export function SessionPlayerModal({
         : !isEmbedMode && !isBrowserOnlyLink && resolvedMediaUrl && (isValidSafeHref(resolvedMediaUrl) || resolvedMediaUrl.startsWith('/api/media-proxy')),
   );
   const isVideo = item.mediaType === 'video' && hasRealMedia;
+  const isVideoEmbed = item.mediaType === 'video' && isEmbedMode && Boolean(linkInfo?.embedUrl);
+  const isGoogleDriveProxyCandidate = isServerExtractedCandidate;
   const isAudio = item.mediaType === 'audio' && hasRealMedia;
   const isDocument = item.mediaType === 'document';
   const isTemplatePreview = !hasRealMedia && !isEmbedMode && !isBrowserOnlyLink && !isChunkedMedia && !isDocument && cues.length > 0;
@@ -326,26 +370,30 @@ export function SessionPlayerModal({
       if (forceShow) setControlsVisible(true);
       hideControlsTimerRef.current = window.setTimeout(() => {
         setControlsVisible(false);
-      }, 3500);
+      }, 3000);
     },
     [clearHideControlsTimer],
   );
 
   useEffect(() => {
-    if (!isVideo || !isPlaying) {
+    if (!isVideo || !isPlaying || qualityMenuOpen) {
       clearHideControlsTimer();
       setControlsVisible(true);
       return;
     }
     revealControlsTemporarily(true);
     return () => clearHideControlsTimer();
-  }, [isVideo, isPlaying, clearHideControlsTimer, revealControlsTemporarily]);
+  }, [isVideo, isPlaying, qualityMenuOpen, clearHideControlsTimer, revealControlsTemporarily]);
 
   useEffect(() => {
     setIsPlaying(false);
     setMediaError('');
     setProxyFallbackToEmbed(false);
     setForceProxyStream(false);
+    setSelectedQuality('max');
+    setQualityMenuOpen(false);
+    setNativeResLabel('');
+    pendingQualityRestoreRef.current = null;
     setControlsVisible(true);
     setTranscriptOpen(false);
     setVideoAspect(16 / 9);
@@ -384,16 +432,17 @@ export function SessionPlayerModal({
     const t1 = window.setTimeout(updateSlot, 120);
     const t2 = window.setTimeout(updateSlot, 320);
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSlot) : null;
+    const scrollParent = videoSlotRef.current?.closest('.overflow-y-auto') || null;
     if (ro && videoSlotRef.current) ro.observe(videoSlotRef.current);
     window.addEventListener('resize', updateSlot);
-    window.addEventListener('scroll', updateSlot, true);
+    scrollParent?.addEventListener('scroll', updateSlot, { passive: true });
     return () => {
       cancelAnimationFrame(raf1);
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       ro?.disconnect();
       window.removeEventListener('resize', updateSlot);
-      window.removeEventListener('scroll', updateSlot, true);
+      scrollParent?.removeEventListener('scroll', updateSlot);
     };
   }, [isVideo, isOpen, focusMode, videoAspect, panel, transcriptOpen]);
 
@@ -721,10 +770,11 @@ export function SessionPlayerModal({
   useEffect(() => {
     if (!('mediaSession' in navigator)) return;
     try {
+      const safeCat = CATEGORY_MAP[normalizeContentCategory(item.category)];
       navigator.mediaSession.metadata = new MediaMetadata({
         title: item.title,
-        artist: item.speaker || CATEGORY_MAP[item.category].label,
-        album: CATEGORY_MAP[item.category].label,
+        artist: item.speaker || safeCat.label,
+        album: safeCat.label,
         artwork: item.coverImageUrl
           ? [{ src: item.coverImageUrl, sizes: '512x512', type: 'image/jpeg' }]
           : [{ src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' }],
@@ -740,6 +790,30 @@ export function SessionPlayerModal({
     }
   }, [item, togglePlay, seekTo, currentTime, onNext, onPrev]);
 
+  const handleSelectQuality = useCallback(
+    (next: VideoQualityChoice) => {
+      if (next !== selectedQuality && mediaRef.current && hasRealMedia && qualityOptions.length > 1) {
+        pendingQualityRestoreRef.current = {
+          time: mediaRef.current.currentTime || currentTime,
+          shouldPlay: isPlaying,
+        };
+      }
+      setSelectedQuality(next);
+      setQualityMenuOpen(false);
+      revealControlsTemporarily(true);
+    },
+    [selectedQuality, hasRealMedia, qualityOptions.length, currentTime, isPlaying, revealControlsTemporarily],
+  );
+
+  const activeQualityBadge = useMemo(() => {
+    if (selectedQuality === 'max') {
+      if (qualityOptions.length > 0 && qualityOptions[0].label) return qualityOptions[0].label;
+      if (nativeResLabel) return nativeResLabel;
+      return 'HD';
+    }
+    return selectedQuality === '2160' ? '4K' : `${selectedQuality}p`;
+  }, [selectedQuality, qualityOptions, nativeResLabel]);
+
   const handleMediaTimeUpdate = () => {
     if (!mediaRef.current) return;
     setCurrentTime(mediaRef.current.currentTime);
@@ -747,12 +821,29 @@ export function SessionPlayerModal({
       setDuration(mediaRef.current.duration);
     }
     if (mediaRef.current instanceof HTMLVideoElement && mediaRef.current.videoWidth > 0 && mediaRef.current.videoHeight > 0) {
-      const nextRatio = Math.min(2.6, Math.max(0.42, mediaRef.current.videoWidth / mediaRef.current.videoHeight));
+      const vw = mediaRef.current.videoWidth;
+      const vh = mediaRef.current.videoHeight;
+      const shortSide = Math.min(vw, vh);
+      const resLabel = shortSide >= 2160 ? '4K' : shortSide >= 1440 ? '1440p' : shortSide >= 1000 ? '1080p' : shortSide >= 700 ? '720p' : shortSide >= 460 ? '480p' : shortSide >= 340 ? '360p' : `${shortSide}p`;
+      setNativeResLabel((prev) => (prev === resLabel ? prev : resLabel));
+      const nextRatio = Math.min(2.6, Math.max(0.42, vw / vh));
       setVideoAspect((prev) => {
         if (Math.abs(prev - nextRatio) < 0.02) return prev;
         setPipRect(computeDefaultPiPRect(nextRatio, true, pipSizeStep));
         return nextRatio;
       });
+    }
+    if (pendingQualityRestoreRef.current && mediaRef.current.readyState >= 1) {
+      const restore = pendingQualityRestoreRef.current;
+      pendingQualityRestoreRef.current = null;
+      try {
+        mediaRef.current.currentTime = restore.time;
+      } catch {
+        // Ignore seek errors before buffer ready
+      }
+      if (restore.shouldPlay) {
+        void mediaRef.current.play().catch(() => {});
+      }
     }
   };
 
@@ -761,7 +852,7 @@ export function SessionPlayerModal({
     onSaveProgress(item, duration, duration, true);
     if (loop && mediaRef.current) {
       mediaRef.current.currentTime = 0;
-      void mediaRef.current.play();
+      void mediaRef.current.play().catch(() => {});
       setIsPlaying(true);
       return;
     }
@@ -810,7 +901,7 @@ export function SessionPlayerModal({
     setTimeout(() => setSavedCueId(null), 1800);
   };
 
-  const cat = CATEGORY_MAP[item.category];
+  const cat = CATEGORY_MAP[normalizeContentCategory(item.category)];
   const readingFontClass = prefs.fontFamily === 'serif' ? 'font-reading-serif' : 'font-reading-sans';
   const readingSizeClass =
     prefs.fontSize === 'sm'
@@ -862,11 +953,13 @@ export function SessionPlayerModal({
               ? slotBox
                 ? {
                     position: 'fixed',
-                    left: `${slotBox.x}px`,
-                    top: `${slotBox.y}px`,
+                    left: 0,
+                    top: 0,
+                    transform: `translate3d(${slotBox.x}px, ${slotBox.y}px, 0)`,
                     width: `${slotBox.width}px`,
                     height: `${slotBox.height}px`,
                     zIndex: 55,
+                    willChange: 'transform',
                   }
                 : {
                     position: 'fixed',
@@ -877,11 +970,13 @@ export function SessionPlayerModal({
                   }
               : {
                   position: 'fixed',
-                  left: `${pipRect.x}px`,
-                  top: `${pipRect.y}px`,
+                  left: 0,
+                  top: 0,
+                  transform: `translate3d(${pipRect.x}px, ${pipRect.y}px, 0)`,
                   width: `${pipRect.width}px`,
                   height: `${pipRect.height}px`,
                   zIndex: 59,
+                  willChange: 'transform',
                 }
           }
           className={`overflow-hidden bg-black select-none ${
@@ -919,13 +1014,18 @@ export function SessionPlayerModal({
             className="w-full h-full object-contain bg-black"
           />
 
-          {/* Tap-to-toggle overlay + custom auto-hiding controls (3.5s) */}
+          {/* Tap-to-toggle overlay + custom auto-hiding controls (3s) */}
           {dockVideoInModal && (
             <>
               <button
                 type="button"
                 aria-label={controlsVisible ? 'Hide video controls' : 'Show video controls'}
                 onClick={() => {
+                  if (qualityMenuOpen) {
+                    setQualityMenuOpen(false);
+                    revealControlsTemporarily(true);
+                    return;
+                  }
                   if (controlsVisible && isPlaying) {
                     clearHideControlsTimer();
                     setControlsVisible(false);
@@ -980,6 +1080,11 @@ export function SessionPlayerModal({
                 }`}
                 onClick={(e) => {
                   if (e.target === e.currentTarget) {
+                    if (qualityMenuOpen) {
+                      setQualityMenuOpen(false);
+                      revealControlsTemporarily(true);
+                      return;
+                    }
                     if (isPlaying) {
                       clearHideControlsTimer();
                       setControlsVisible(false);
@@ -1120,6 +1225,69 @@ export function SessionPlayerModal({
                       >
                         {playbackRate}×
                       </button>
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setQualityMenuOpen((open) => !open);
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                            qualityMenuOpen ? 'bg-[var(--accent)] text-white' : 'bg-white/15 hover:bg-white/25 text-white'
+                          }`}
+                          aria-label="Video quality"
+                          title="Video quality (defaults to highest)"
+                        >
+                          <Settings2 className="h-3 w-3" />
+                          <span>{activeQualityBadge}</span>
+                        </button>
+                        {qualityMenuOpen && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="absolute right-0 bottom-8 z-40 min-w-[168px] rounded-2xl bg-slate-950/95 border border-white/15 p-1.5 shadow-2xl backdrop-blur-md text-left"
+                          >
+                            <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/55">
+                              Video Quality
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectQuality('max')}
+                              className={`w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                                selectedQuality === 'max' ? 'bg-[var(--accent)] text-white' : 'text-white/90 hover:bg-white/10'
+                              }`}
+                            >
+                              <span>
+                                Highest{nativeResLabel ? ` (${nativeResLabel})` : qualityOptions[0]?.label ? ` (${qualityOptions[0].label})` : ''}
+                              </span>
+                              {selectedQuality === 'max' && <Check className="h-3 w-3 shrink-0" />}
+                            </button>
+                            {qualityOptions.length > 1 ? (
+                              qualityOptions
+                                .filter((opt, idx) => idx > 0 && ['2160', '1440', '1080', '720', '480', '360'].includes(opt.id))
+                                .map((opt) => {
+                                  const qId = opt.id as VideoQualityChoice;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => handleSelectQuality(qId)}
+                                      className={`w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                                        selectedQuality === qId ? 'bg-[var(--accent)] text-white' : 'text-white/90 hover:bg-white/10'
+                                      }`}
+                                    >
+                                      <span>{opt.label}{opt.sizeBytes > 0 ? ` · ${formatBytes(opt.sizeBytes)}` : ''}</span>
+                                      {selectedQuality === qId && <Check className="h-3 w-3 shrink-0" />}
+                                    </button>
+                                  );
+                                })
+                            ) : (
+                              <p className="px-2.5 py-1.5 text-[10px] leading-snug text-white/60">
+                                Playing original full quality{nativeResLabel ? ` (${nativeResLabel})` : ''} directly from source with zero downscaling.
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1157,74 +1325,101 @@ export function SessionPlayerModal({
         </div>
       )}
 
-      {/* Draggable, Resizable Floating PiP Controls Window (Video, Audio, or any active session) */}
-      {showFloatingPiP && (
-        <FloatingPiPFrame
-          title={item.title}
-          isVideo={isVideo}
-          isPlaying={isPlaying}
-          isMuted={isMuted}
-          currentTime={currentTime}
-          duration={duration || estimatedDuration}
-          aspectRatio={videoAspect}
-          canNativePiP={canNativePiP}
-          sizeStep={pipSizeStep}
-          rect={pipRect}
-          onChangeRect={setPipRect}
-          onCycleSize={handleCyclePiPSize}
-          onTogglePlay={() => void togglePlay()}
-          onToggleMute={() => setIsMuted((m) => !m)}
-          onSeekDelta={(delta) => seekTo(currentTime + delta)}
-          onNativePiP={() => void handleToggleNativePiP()}
-          onExpand={() => {
-            if (isOpen && focusMode) {
-              setFocusMode(false);
-            } else {
-              // Restore full-screen player via parent by tapping expand button
-              onSaveProgress(item, currentTime, duration || estimatedDuration, false);
-              if (onExpand) onExpand();
-            }
-          }}
-          onClose={onClose}
-        >
-          {!isVideo ? (
-            <div className="relative h-full w-full flex items-center gap-2.5 px-3 bg-gradient-to-br from-indigo-950 via-slate-900 to-purple-950">
-              <div className="relative h-12 w-12 shrink-0 rounded-xl overflow-hidden ring-1 ring-white/25 shadow-md">
-                <SafeImage
-                  src={item.coverImageUrl || cat.defaultCover}
-                  alt={item.title}
-                  category={item.category}
-                  className="h-full w-full object-cover"
-                />
-                {isPlaying && (
-                  <span className="absolute bottom-1 right-1 flex items-end gap-[2px] h-3 bg-black/55 px-1 py-0.5 rounded" aria-hidden="true">
-                    <span className="w-[2px] h-full rounded-full bg-amber-300 eq-bar" />
-                    <span className="w-[2px] h-full rounded-full bg-emerald-300 eq-bar eq-bar-2" />
-                    <span className="w-[2px] h-full rounded-full bg-sky-300 eq-bar eq-bar-3" />
-                  </span>
-                )}
+      {/* Draggable, Resizable Floating PiP Controls Window (Video, Audio, or Embed Video — keeps captions visible!) */}
+      {showFloatingPiP && (() => {
+        const activeCue = activeCueIndex >= 0 ? cues[activeCueIndex] : undefined;
+        let pipCaptionHighlight: { text: string; active: boolean; spoken: boolean }[] | undefined;
+        if (activeCue) {
+          const cueDur = Math.max(0.5, activeCue.endSec - activeCue.startSec);
+          const cuePct = Math.max(0, Math.min(100, ((currentTime - activeCue.startSec) / cueDur) * 100));
+          const phrases = buildPhraseSegments(activeCue.text);
+          if (phrases.length > 1) {
+            const activePhraseIdx = findActivePhraseIndex(phrases, cuePct);
+            pipCaptionHighlight = phrases.map((ph, pi) => ({
+              text: ph.text,
+              active: pi === activePhraseIdx,
+              spoken: pi < activePhraseIdx,
+            }));
+          }
+        }
+        return (
+          <FloatingPiPFrame
+            title={item.title}
+            isVideo={isVideo || isVideoEmbed}
+            isPlaying={isPlaying}
+            isMuted={isMuted}
+            currentTime={currentTime}
+            duration={duration || estimatedDuration}
+            aspectRatio={videoAspect}
+            canNativePiP={canNativePiP && isVideo}
+            sizeStep={pipSizeStep}
+            rect={pipRect}
+            onChangeRect={setPipRect}
+            onCycleSize={handleCyclePiPSize}
+            onTogglePlay={() => void togglePlay()}
+            onToggleMute={() => setIsMuted((m) => !m)}
+            onSeekDelta={(delta) => seekTo(currentTime + delta)}
+            onNativePiP={() => void handleToggleNativePiP()}
+            showCaptions={showCaptions}
+            captionText={activeCue?.text}
+            captionHighlight={pipCaptionHighlight}
+            onExpand={() => {
+              if (isOpen && focusMode) {
+                setFocusMode(false);
+              } else {
+                onSaveProgress(item, currentTime, duration || estimatedDuration, false);
+                if (onExpand) onExpand();
+              }
+            }}
+            onClose={onClose}
+          >
+            {isVideo ? (
+              <div className="h-full w-full bg-transparent" />
+            ) : isVideoEmbed && activeEmbedUrl ? (
+              <iframe
+                src={activeEmbedUrl}
+                title={item.title}
+                allow="autoplay; fullscreen; picture-in-picture; clipboard-write; encrypted-media"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-presentation allow-popups"
+                className="h-full w-full border-0 bg-black"
+              />
+            ) : (
+              <div className="relative h-full w-full flex items-center gap-2.5 px-3 bg-gradient-to-br from-indigo-950 via-slate-900 to-purple-950">
+                <div className="relative h-12 w-12 shrink-0 rounded-xl overflow-hidden ring-1 ring-white/25 shadow-md">
+                  <SafeImage
+                    src={item.coverImageUrl || cat.defaultCover}
+                    alt={item.title}
+                    category={item.category}
+                    className="h-full w-full object-cover"
+                  />
+                  {isPlaying && (
+                    <span className="absolute bottom-1 right-1 flex items-end gap-[2px] h-3 bg-black/55 px-1 py-0.5 rounded" aria-hidden="true">
+                      <span className="w-[2px] h-full rounded-full bg-amber-300 eq-bar" />
+                      <span className="w-[2px] h-full rounded-full bg-emerald-300 eq-bar eq-bar-2" />
+                      <span className="w-[2px] h-full rounded-full bg-sky-300 eq-bar eq-bar-3" />
+                    </span>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 pr-1">
+                  <p className="text-xs font-semibold text-white truncate">{item.title}</p>
+                  <p className="text-[10px] text-sky-200/85 truncate">{cat.label}</p>
+                  <p className="mt-0.5 text-[10px] font-mono tabular-nums text-white/75">
+                    {formatTime(currentTime)} / {formatTime(duration || estimatedDuration)}
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0 flex-1 pr-1">
-                <p className="text-xs font-semibold text-white truncate">{item.title}</p>
-                <p className="text-[10px] text-sky-200/85 truncate">{cat.label}</p>
-                <p className="mt-0.5 text-[10px] font-mono tabular-nums text-white/75">
-                  {formatTime(currentTime)} / {formatTime(duration || estimatedDuration)}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className="h-full w-full bg-transparent" />
-          )}
-        </FloatingPiPFrame>
-      )}
+            )}
+          </FloatingPiPFrame>
+        );
+      })()}
 
       <AnimatePresence>
         {isOpen && (
           <motion.div
-            initial={{ opacity: 0, y: 28 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 36 }}
-            transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
             className="fixed inset-0 z-50 flex flex-col bg-[#f8fafd] dark:bg-[#0f1115] text-[#1f1f1f] dark:text-[#e8eaed] pt-safe"
           >
             {/* Top Bar */}
@@ -1300,60 +1495,87 @@ export function SessionPlayerModal({
 
             {/* Body */}
             <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-              {/* Left Column — expands to fill mobile screen when transcript drawer is closed */}
+              {/* Left Column — perfectly centered left/right on mobile and expands cleanly when transcript drawer is closed */}
               {!focusMode && (
                 <div
-                  className={`lg:w-[44%] xl:w-[40%] shrink-0 overflow-y-auto px-4 sm:px-8 py-3 lg:py-8 border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-slate-800/80 bg-white/50 dark:bg-[#13161c]/50 lg:max-h-none ${
+                  className={`lg:w-[44%] xl:w-[40%] shrink-0 overflow-y-auto px-3 sm:px-6 py-3 lg:py-8 border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-slate-800/80 bg-white/50 dark:bg-[#13161c]/50 lg:max-h-none ${
                     !transcriptOpen && !isDocument ? 'flex-1 lg:flex-initial flex flex-col justify-center' : 'max-h-[55vh]'
                   }`}
                 >
                   <div className="w-full max-w-xl mx-auto">
                     {isVideo ? (
-                      <div className="flex items-center justify-center">
+                      <div className="w-full flex items-center justify-center">
                         <div
                           ref={videoSlotRef}
                           style={{
                             aspectRatio: `${videoAspect}`,
                             maxHeight: transcriptOpen ? '42vh' : '64vh',
                           }}
-                          className="w-full max-w-full rounded-2xl bg-black/95 overflow-hidden shadow-sm lg:!max-h-[64vh]"
+                          className="w-full max-w-full mx-auto rounded-2xl bg-black/95 overflow-hidden shadow-sm lg:!max-h-[64vh]"
                         />
                       </div>
-                    ) : isEmbedMode && linkInfo?.embedUrl ? (
-                      <div className="space-y-2">
-                        <div className={`relative w-full overflow-hidden rounded-2xl bg-black shadow-sm ${item.mediaType === 'audio' ? 'h-44' : 'aspect-video'}`}>
+                    ) : isEmbedMode && activeEmbedUrl ? (
+                      <div className="w-full flex flex-col items-center space-y-2">
+                        <div
+                          className={`relative w-full max-w-full mx-auto overflow-hidden rounded-2xl bg-black shadow-sm ${
+                            item.mediaType === 'audio' ? 'h-44' : 'aspect-video max-h-[64vh]'
+                          }`}
+                        >
                           <iframe
-                            src={linkInfo.embedUrl}
+                            key={activeEmbedUrl}
+                            src={activeEmbedUrl}
                             title={item.title}
                             allow="autoplay; fullscreen; picture-in-picture; clipboard-write; encrypted-media"
                             sandbox="allow-scripts allow-same-origin allow-forms allow-presentation allow-popups"
-                            className="h-full w-full border-0"
+                            className="block h-full w-full border-0"
                           />
+                          {showCaptions && cues.length > 0 && activeCueIndex >= 0 && cues[activeCueIndex] && (
+                            <div className="pointer-events-none absolute left-2.5 right-2.5 bottom-3 z-20 flex justify-center">
+                              <div className="max-w-[95%] rounded-xl bg-black/75 backdrop-blur-sm px-3.5 py-1.5 text-center shadow-lg">
+                                <p className="text-xs sm:text-sm font-medium leading-snug text-white">
+                                  {cues[activeCueIndex].text}
+                                </p>
+                              </div>
+                            </div>
+                          )}
                         </div>
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-1">
-                          <span>Playing from {linkInfo.provider}</span>
-                          <button
-                            type="button"
-                            onClick={() => openInAppBrowser(linkInfo.originalUrl, item.title)}
-                            className="text-[var(--accent)] font-medium hover:underline"
-                          >
-                            Open full view
-                          </button>
+                        <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                          <span>Streaming from {linkInfo?.provider}</span>
+                          {item.mediaType === 'video' && ['YouTube', 'Vimeo', 'Dailymotion'].includes(linkInfo?.provider || '') && (
+                            <div className="inline-flex items-center gap-1 rounded-full bg-slate-200/80 dark:bg-slate-800/80 px-1.5 py-0.5">
+                              <Settings2 className="h-3 w-3 opacity-75" />
+                              {(['max', '1080', '720', '480', '360'] as VideoQualityChoice[]).map((q) => (
+                                <button
+                                  key={q}
+                                  type="button"
+                                  onClick={() => handleSelectQuality(q)}
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                                    selectedQuality === q
+                                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                      : 'text-slate-600 dark:text-slate-300 hover:bg-black/10 dark:hover:bg-white/10'
+                                  }`}
+                                >
+                                  {q === 'max' ? 'Highest' : `${q}p`}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </div>
                     ) : isBrowserOnlyLink && linkInfo?.originalUrl ? (
                       <div className="rounded-2xl bg-[var(--surface-tint)] p-4 space-y-2.5 text-center">
                         <p className="text-xs text-slate-600 dark:text-slate-300">
-                          {linkInfo.note || `This ${linkInfo.provider} link opens directly inside the In-App Browser.`}
+                          {linkInfo.note || `This ${linkInfo.provider} file is encrypted and cannot stream directly. Use Internet Archive, Dropbox, or Google Drive for direct in-app playback.`}
                         </p>
-                        <button
-                          type="button"
-                          onClick={() => openInAppBrowser(linkInfo.originalUrl, item.title)}
+                        <a
+                          href={linkInfo.originalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2 text-xs font-medium text-[var(--accent-fg)]"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
-                          Play inside In-App Browser
-                        </button>
+                          Open Source Link
+                        </a>
                       </div>
                     ) : (
                       <>

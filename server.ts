@@ -657,10 +657,66 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
     }
   });
 
+  // Resolve official embed URLs for SoundCloud (incl. on.soundcloud.com short links) so embeds never refuse to load
+  app.get('/api/resolve-embed', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Missing url parameter.', embedUrl: '' });
+      return;
+    }
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    try {
+      await assertSafePublicUrl(rawUrl);
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+      if (host === 'soundcloud.com' || host === 'on.soundcloud.com' || host === 'm.soundcloud.com') {
+        const target = await (async () => {
+          let current = rawUrl;
+          for (let hop = 0; hop <= 5; hop++) {
+            await assertSafePublicUrl(current);
+            const r = await fetch(current, {
+              method: 'GET',
+              redirect: 'manual',
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              },
+            });
+            if (r.status >= 300 && r.status < 400) {
+              const loc = r.headers.get('location');
+              if (!loc) break;
+              current = new URL(loc, current).href;
+              continue;
+            }
+            break;
+          }
+          return current;
+        })();
+
+        const oembedUrl = `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(target)}`;
+        const oeResp = await fetch(oembedUrl, {
+          headers: { 'User-Agent': 'Mozilla/5.0 Chrome/126.0.0.0' },
+        });
+        if (oeResp.ok) {
+          const data = (await oeResp.json()) as { html?: string };
+          const srcMatch = data.html?.match(/src=["']([^"']+)["']/i);
+          if (srcMatch?.[1]) {
+            const cleanSrc = srcMatch[1].replace(/&amp;/g, '&');
+            res.json({ embedUrl: cleanSrc, provider: 'SoundCloud' });
+            return;
+          }
+        }
+      }
+      res.json({ embedUrl: '', provider: '' });
+    } catch {
+      res.json({ embedUrl: '', provider: '' });
+    }
+  });
+
   // Stream public media/files cleanly with CORS, Range seeking & highest-quality default selection
   app.get('/api/media-proxy', async (req: Request, res: Response) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     const requestedQuality = typeof req.query.quality === 'string' ? req.query.quality.trim().toLowerCase() : 'max';
+    const mediaHint = typeof req.query.hint === 'string' ? req.query.hint.trim().toLowerCase() : '';
     if (!rawUrl) {
       res.status(400).json({ error: 'Missing url parameter.' });
       return;
@@ -669,6 +725,45 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
       let current = rawUrl;
       const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
       let resp: globalThis.Response | null = null;
+      const cookieJar: string[] = [];
+      const captureCookies = (r: globalThis.Response) => {
+        const hdrs = r.headers as Headers & { getSetCookie?: () => string[] };
+        const rawCookies = typeof hdrs.getSetCookie === 'function' ? hdrs.getSetCookie() : [];
+        for (const c of rawCookies) {
+          const pair = c.split(';')[0]?.trim();
+          if (pair && !cookieJar.includes(pair)) cookieJar.push(pair);
+        }
+      };
+
+      const fetchFollowing = async (startUrl: string, includeRange: boolean, referer?: string): Promise<{ r: globalThis.Response; finalUrl: string }> => {
+        let url = startUrl;
+        let lastResp: globalThis.Response | null = null;
+        for (let hop = 0; hop <= 6; hop++) {
+          await assertSafePublicUrl(url);
+          const headers: Record<string, string> = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Accept: '*/*',
+          };
+          if (includeRange && rangeHeader) headers.Range = rangeHeader;
+          if (referer) headers.Referer = referer;
+          if (cookieJar.length > 0) headers.Cookie = cookieJar.join('; ');
+          const r = await fetch(url, { redirect: 'manual', headers });
+          captureCookies(r);
+          if (r.status >= 300 && r.status < 400) {
+            const loc = r.headers.get('location');
+            if (!loc) {
+              lastResp = r;
+              break;
+            }
+            url = new URL(loc, url).href;
+            continue;
+          }
+          lastResp = r;
+          break;
+        }
+        if (!lastResp) throw new Error('Too many redirects.');
+        return { r: lastResp, finalUrl: url };
+      };
 
       // Fast-path Internet Archive /details/<id> directly to highest-quality (or user-selected) video/audio stream
       const archivePreMatch = current.match(/^https?:\/\/(?:www\.)?archive\.org\/details\/([^/?#]+)/i);
@@ -696,26 +791,9 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
         }
       }
 
-      for (let hop = 0; hop <= 6; hop++) {
-        await assertSafePublicUrl(current);
-        const headers: Record<string, string> = {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          Accept: '*/*',
-        };
-        if (rangeHeader) headers.Range = rangeHeader;
-        const r = await fetch(current, { redirect: 'manual', headers });
-        if (r.status >= 300 && r.status < 400) {
-          const loc = r.headers.get('location');
-          if (!loc) {
-            resp = r;
-            break;
-          }
-          current = new URL(loc, current).href;
-          continue;
-        }
-        resp = r;
-        break;
-      }
+      const first = await fetchFollowing(current, true);
+      resp = first.r;
+      current = first.finalUrl;
 
       if (!resp || !resp.ok) {
         res.status(resp?.status || 502).send('Could not fetch requested file.');
@@ -723,53 +801,118 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
       }
 
       const contentType = resp.headers.get('content-type') || 'application/octet-stream';
+      const ctLower = contentType.toLowerCase();
 
-      // If Google Drive returns an HTML virus-scan confirmation page, extract the confirm link once
-      // If a generic HTTPS webpage is passed, extract the highest-quality direct video/audio URL
-      if (contentType.toLowerCase().includes('text/html')) {
-        if (/drive\.google\.com|googleusercontent\.com/i.test(current)) {
+      // Parse .pls / .m3u radio playlists directly into live stream URLs
+      if (
+        ctLower.includes('audio/x-scpls') ||
+        ctLower.includes('audio/x-mpegurl') ||
+        ctLower.includes('application/x-mpegurl') ||
+        /\.(pls|m3u)(\?|$)/i.test(current)
+      ) {
+        const playlistText = await resp.text();
+        let streamCandidate = '';
+        const plsMatch = playlistText.match(/^File\d+\s*=\s*(https?:\/\/\S+)/im);
+        if (plsMatch?.[1]) {
+          streamCandidate = plsMatch[1].trim();
+        } else {
+          const m3uLine = playlistText
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .find((l) => l && !l.startsWith('#') && /^https?:\/\//i.test(l));
+          if (m3uLine) streamCandidate = m3uLine;
+        }
+        if (streamCandidate) {
+          const followed = await fetchFollowing(streamCandidate, true, current);
+          resp = followed.r;
+          current = followed.finalUrl;
+        }
+      }
+
+      const afterPlaylistCt = (resp.headers.get('content-type') || contentType).toLowerCase();
+
+      // If Google Drive returns an HTML virus-scan confirmation page (including drive.usercontent.google.com!), extract ALL hidden form fields & follow redirects
+      // If a generic HTTPS webpage is passed, extract the highest-quality direct video/audio/radio URL
+      if (afterPlaylistCt.includes('text/html')) {
+        const isGoogleDriveHost = /drive\.google\.com|drive\.usercontent\.google\.com|googleusercontent\.com/i.test(current) ||
+          /drive\.google\.com|drive\.usercontent\.google\.com/i.test(rawUrl);
+
+        if (isGoogleDriveHost) {
           const html = await resp.text();
-          const confirmMatch =
-            html.match(/href="([^"]*confirm=[^"]+)"/i) ||
-            html.match(/action="([^"]*drive\.usercontent\.google\.com[^"]+)"/i);
-          let nextUrl = confirmMatch ? new URL(confirmMatch[1].replace(/&amp;/g, '&'), current).href : '';
-          if (!nextUrl) {
-            const uuidMatch = html.match(/name="uuid"\s+value="([^"]+)"/i);
-            const idMatch = current.match(/[?&]id=([a-zA-Z0-9_-]{10,})/) || html.match(/name="id"\s+value="([a-zA-Z0-9_-]{10,})"/i);
-            if (idMatch?.[1]) {
-              nextUrl = `https://drive.usercontent.google.com/download?id=${idMatch[1]}&export=download&confirm=t${uuidMatch?.[1] ? `&uuid=${encodeURIComponent(uuidMatch[1])}` : ''}`;
+          let nextUrl = '';
+
+          // 1. Parse Google Drive's <form id="download-form" action="..."> and all hidden inputs (id, export, confirm, uuid, at)
+          const formMatch = html.match(/<form[^>]+action=["']([^"']+)["'][^>]*>([\s\S]*?)<\/form>/i);
+          if (formMatch?.[1]) {
+            try {
+              const actionUrl = new URL(formMatch[1].replace(/&amp;/g, '&'), current);
+              const inputMatches = formMatch[2].matchAll(/<input[^>]+name=["']([^"']+)["'][^>]*value=["']([^"']*)["'][^>]*>/gi);
+              for (const im of inputMatches) {
+                actionUrl.searchParams.set(im[1], im[2].replace(/&amp;/g, '&'));
+              }
+              const inputRevMatches = formMatch[2].matchAll(/<input[^>]+value=["']([^"']*)["'][^>]*name=["']([^"']+)["'][^>]*>/gi);
+              for (const im of inputRevMatches) {
+                if (!actionUrl.searchParams.has(im[2])) {
+                  actionUrl.searchParams.set(im[2], im[1].replace(/&amp;/g, '&'));
+                }
+              }
+              if (!actionUrl.searchParams.has('confirm')) actionUrl.searchParams.set('confirm', 't');
+              nextUrl = actionUrl.toString();
+            } catch {
+              nextUrl = '';
             }
           }
+
+          // 2. Legacy confirm link pattern
+          if (!nextUrl) {
+            const confirmMatch = html.match(/href=["']([^"']*confirm=[^"']+)["']/i);
+            if (confirmMatch?.[1]) {
+              nextUrl = new URL(confirmMatch[1].replace(/&amp;/g, '&'), current).href;
+            }
+          }
+
+          // 3. Direct drive.usercontent.google.com fallback using id + uuid
+          if (!nextUrl) {
+            const uuidMatch = html.match(/name=["']uuid["']\s+value=["']([^"']+)["']/i);
+            const idMatch =
+              current.match(/[?&]id=([a-zA-Z0-9_-]{10,})/) ||
+              rawUrl.match(/[?&]id=([a-zA-Z0-9_-]{10,})/) ||
+              html.match(/name=["']id["']\s+value=["']([^"']{10,})["']/i);
+            if (idMatch?.[1]) {
+              nextUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(idMatch[1])}&export=download&confirm=t${uuidMatch?.[1] ? `&uuid=${encodeURIComponent(uuidMatch[1])}` : ''}`;
+            }
+          }
+
           if (nextUrl) {
-            await assertSafePublicUrl(nextUrl);
-            const headers: Record<string, string> = {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-              Accept: '*/*',
-            };
-            if (rangeHeader) headers.Range = rangeHeader;
-            resp = await fetch(nextUrl, { headers });
-            current = nextUrl;
+            const followed = await fetchFollowing(nextUrl, true, current);
+            resp = followed.r;
+            current = followed.finalUrl;
           } else {
-            res.status(415).json({ error: 'Upstream returned a webpage instead of a direct media stream.' });
+            res.status(415).json({ error: 'Google Drive returned a webpage instead of a direct media stream. Ensure the file is shared as "Anyone with the link".' });
             return;
           }
         } else {
-          // Generic HTTPS webpage: attempt to extract og:video / <video> / <source> / <audio> / direct media file URL
+          // Generic HTTPS webpage: attempt to extract og:video / og:audio / twitter:player:stream / JSON-LD contentUrl / <video> / <audio> / <source> / radio streams
           const html = await resp.text();
           const candidates: string[] = [];
           const pushMatches = (regex: RegExp) => {
             const matches = html.matchAll(regex);
             for (const m of matches) {
-              if (m?.[1]) candidates.push(m[1].replace(/&amp;/g, '&').trim());
+              if (m?.[1]) candidates.push(m[1].replace(/&amp;/g, '&').replace(/\\\//g, '/').trim());
             }
           };
           pushMatches(/<meta[^>]+property=["']og:video:secure_url["'][^>]+content=["']([^"']+)["']/gi);
           pushMatches(/<meta[^>]+property=["']og:video(?::url)?["'][^>]+content=["']([^"']+)["']/gi);
           pushMatches(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:video(?::secure_url|:url)?["']/gi);
+          pushMatches(/<meta[^>]+property=["']og:audio:secure_url["'][^>]+content=["']([^"']+)["']/gi);
+          pushMatches(/<meta[^>]+property=["']og:audio(?::url)?["'][^>]+content=["']([^"']+)["']/gi);
+          pushMatches(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:audio(?::secure_url|:url)?["']/gi);
+          pushMatches(/<meta[^>]+name=["']twitter:player:stream["'][^>]+content=["']([^"']+)["']/gi);
+          pushMatches(/"contentUrl"\s*:\s*"(https?:\/\/[^"]+)"/gi);
           pushMatches(/<video[^>]+src=["']([^"']+)["']/gi);
-          pushMatches(/<source[^>]+src=["']([^"']+\.(?:mp4|m4v|webm|mov|mp3|m4a|ogg|wav|opus)[^"']*)["']/gi);
           pushMatches(/<audio[^>]+src=["']([^"']+)["']/gi);
-          pushMatches(/["'](https?:\/\/[^"'\\]+\.(?:mp4|m4v|webm|mp3|m4a|ogg|opus)(?:\?[^"'\\]*)?)["']/gi);
+          pushMatches(/<source[^>]+src=["']([^"']+\.(?:mp4|m4v|webm|mov|mp3|m4a|ogg|aac|wav|opus|m3u8)[^"']*)["']/gi);
+          pushMatches(/["'](https?:\/\/[^"'\\]+\.(?:mp4|m4v|webm|mp3|m4a|ogg|aac|opus)(?:\?[^"'\\]*)?)["']/gi);
 
           // Score candidates so 1080p/720p/HD links beat low-res previews by default
           const scoreUrl = (u: string): number => {
@@ -802,15 +945,9 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
             res.status(415).json({ error: 'Could not extract a direct audio/video stream from this webpage.' });
             return;
           }
-          await assertSafePublicUrl(resolvedStream);
-          const headers: Record<string, string> = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            Accept: '*/*',
-            Referer: current,
-          };
-          if (rangeHeader) headers.Range = rangeHeader;
-          resp = await fetch(resolvedStream, { headers });
-          current = resolvedStream;
+          const followed = await fetchFollowing(resolvedStream, true, current);
+          resp = followed.r;
+          current = followed.finalUrl;
         }
       }
 
@@ -829,10 +966,12 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
         const lower = current.toLowerCase();
         if (lower.includes('.mp3')) finalContentType = 'audio/mpeg';
         else if (lower.includes('.m4a')) finalContentType = 'audio/mp4';
+        else if (lower.includes('.aac')) finalContentType = 'audio/aac';
         else if (lower.includes('.ogg') || lower.includes('.opus')) finalContentType = 'audio/ogg';
         else if (lower.includes('.wav')) finalContentType = 'audio/wav';
         else if (lower.includes('.webm')) finalContentType = 'video/webm';
         else if (lower.includes('.mov')) finalContentType = 'video/quicktime';
+        else if (mediaHint === 'audio') finalContentType = 'audio/mpeg';
         else finalContentType = 'video/mp4';
       }
 

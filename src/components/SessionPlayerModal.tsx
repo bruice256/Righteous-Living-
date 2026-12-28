@@ -268,22 +268,48 @@ export function SessionPlayerModal({
 
   const shouldUseMediaProxy = Boolean(isServerExtractedCandidate || (forceProxyStream && isExternalDirectUrl));
 
+  const [resolvedEmbedOverride, setResolvedEmbedOverride] = useState<string>('');
+
+  // Resolve SoundCloud (incl. on.soundcloud.com short links) via official oEmbed so the widget never refuses
+  useEffect(() => {
+    let active = true;
+    setResolvedEmbedOverride('');
+    if (isChunkedMedia || offlineBlobUrl || linkInfo?.provider !== 'SoundCloud' || !linkInfo?.originalUrl) {
+      return;
+    }
+    void fetch(`/api/resolve-embed?url=${encodeURIComponent(linkInfo.originalUrl)}`)
+      .then((r) => (r.ok ? r.json() : { embedUrl: '' }))
+      .then((data: { embedUrl?: string }) => {
+        if (active && data.embedUrl) {
+          setResolvedEmbedOverride(data.embedUrl);
+        }
+      })
+      .catch(() => {
+        // Keep default embed URL fallback
+      });
+    return () => {
+      active = false;
+    };
+  }, [isChunkedMedia, offlineBlobUrl, linkInfo?.provider, linkInfo?.originalUrl]);
+
   const resolvedMediaUrl = useMemo(() => {
     if (isChunkedMedia) return chunkBlobUrl;
     if (offlineBlobUrl) return offlineBlobUrl;
     if (shouldUseMediaProxy && linkInfo?.url) {
       const qParam = item.mediaType === 'video' && selectedQuality !== 'max' ? `&quality=${encodeURIComponent(selectedQuality)}` : '&quality=max';
-      return `/api/media-proxy?url=${encodeURIComponent(linkInfo.url)}${qParam}`;
+      const hintParam = `&hint=${encodeURIComponent(item.mediaType)}`;
+      return `/api/media-proxy?url=${encodeURIComponent(linkInfo.url)}${qParam}${hintParam}`;
     }
     return linkInfo?.url || resolveMediaUrl(item.mediaUrl, prefs.backendBaseUrl);
   }, [isChunkedMedia, chunkBlobUrl, offlineBlobUrl, shouldUseMediaProxy, linkInfo, item.mediaType, item.mediaUrl, prefs.backendBaseUrl, selectedQuality]);
 
   const activeEmbedUrl = useMemo(() => {
-    if (!linkInfo?.embedUrl) return undefined;
+    const baseEmbed = resolvedEmbedOverride || linkInfo?.embedUrl;
+    if (!baseEmbed) return undefined;
     return item.mediaType === 'video'
-      ? applyEmbedQuality(linkInfo.embedUrl, linkInfo.provider, selectedQuality)
-      : linkInfo.embedUrl;
-  }, [linkInfo?.embedUrl, linkInfo?.provider, item.mediaType, selectedQuality]);
+      ? applyEmbedQuality(baseEmbed, linkInfo?.provider, selectedQuality)
+      : baseEmbed;
+  }, [resolvedEmbedOverride, linkInfo?.embedUrl, linkInfo?.provider, item.mediaType, selectedQuality]);
 
   const resolvedDownloadUrl = useMemo(() => {
     if (isChunkedMedia) return chunkBlobUrl;
@@ -370,7 +396,7 @@ export function SessionPlayerModal({
       if (forceShow) setControlsVisible(true);
       hideControlsTimerRef.current = window.setTimeout(() => {
         setControlsVisible(false);
-      }, 3000);
+      }, 4000);
     },
     [clearHideControlsTimer],
   );
@@ -1014,7 +1040,7 @@ export function SessionPlayerModal({
             className="w-full h-full object-contain bg-black"
           />
 
-          {/* Tap-to-toggle overlay + custom auto-hiding controls (3s) */}
+          {/* Tap-to-toggle overlay + custom auto-hiding controls (4s) */}
           {dockVideoInModal && (
             <>
               <button
@@ -1526,7 +1552,7 @@ export function SessionPlayerModal({
                             src={activeEmbedUrl}
                             title={item.title}
                             allow="autoplay; fullscreen; picture-in-picture; clipboard-write; encrypted-media"
-                            sandbox="allow-scripts allow-same-origin allow-forms allow-presentation allow-popups"
+                            sandbox="allow-scripts allow-same-origin allow-forms allow-presentation allow-popups allow-popups-to-escape-sandbox"
                             className="block h-full w-full border-0"
                           />
                           {showCaptions && cues.length > 0 && activeCueIndex >= 0 && cues[activeCueIndex] && (
@@ -1539,26 +1565,38 @@ export function SessionPlayerModal({
                             </div>
                           )}
                         </div>
-                        <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                          <span>Streaming from {linkInfo?.provider}</span>
-                          {item.mediaType === 'video' && ['YouTube', 'Vimeo', 'Dailymotion'].includes(linkInfo?.provider || '') && (
-                            <div className="inline-flex items-center gap-1 rounded-full bg-slate-200/80 dark:bg-slate-800/80 px-1.5 py-0.5">
-                              <Settings2 className="h-3 w-3 opacity-75" />
-                              {(['max', '1080', '720', '480', '360'] as VideoQualityChoice[]).map((q) => (
-                                <button
-                                  key={q}
-                                  type="button"
-                                  onClick={() => handleSelectQuality(q)}
-                                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
-                                    selectedQuality === q
-                                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                                      : 'text-slate-600 dark:text-slate-300 hover:bg-black/10 dark:hover:bg-white/10'
-                                  }`}
-                                >
-                                  {q === 'max' ? 'Highest' : `${q}p`}
-                                </button>
-                              ))}
-                            </div>
+                        <div className="flex flex-col items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 text-center">
+                          <div className="flex flex-wrap items-center justify-center gap-2">
+                            <span>Streaming from {linkInfo?.provider}</span>
+                            {item.mediaType === 'video' && ['YouTube', 'Vimeo', 'Dailymotion'].includes(linkInfo?.provider || '') && (
+                              <div className="inline-flex items-center gap-1 rounded-full bg-slate-200/80 dark:bg-slate-800/80 px-1.5 py-0.5">
+                                <Settings2 className="h-3 w-3 opacity-75" />
+                                {(['max', '1080', '720', '480', '360'] as VideoQualityChoice[]).map((q) => (
+                                  <button
+                                    key={q}
+                                    type="button"
+                                    onClick={() => handleSelectQuality(q)}
+                                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                                      selectedQuality === q
+                                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                        : 'text-slate-600 dark:text-slate-300 hover:bg-black/10 dark:hover:bg-white/10'
+                                    }`}
+                                  >
+                                    {q === 'max' ? 'Highest' : `${q}p`}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          {linkInfo?.provider === 'Spotify' && (
+                            <span className="text-[10px] opacity-80">
+                              Spotify plays 30-sec previews unless signed into Spotify in this player. For full songs, use a direct MP3, Google Drive, or Internet Archive link.
+                            </span>
+                          )}
+                          {linkInfo?.provider === 'Google Drive' && (
+                            <span className="text-[10px] opacity-80">
+                              Using Google Drive preview fallback — check sharing is &ldquo;Anyone with the link&rdquo; for native controls &amp; bottom timeline.
+                            </span>
                           )}
                         </div>
                       </div>
@@ -2215,8 +2253,8 @@ export function SessionPlayerModal({
               </div>
             </div>
 
-            {/* Bottom Transport Dock */}
-            {!isDocument && (
+            {/* Bottom Transport Dock (hidden on documents & iframe embeds whose player owns transport) */}
+            {!isDocument && !isEmbedMode && (
               <footer className="shrink-0 border-t border-slate-200/80 dark:border-slate-800/80 bg-white/95 dark:bg-[#14171d]/95 backdrop-blur-md px-4 sm:px-8 pt-3 pb-safe">
                 <div className="max-w-4xl mx-auto">
                   <div className="flex items-center gap-3">

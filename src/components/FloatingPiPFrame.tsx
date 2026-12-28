@@ -20,7 +20,7 @@ export interface PiPRect {
   height: number;
 }
 
-const CONTROLS_AUTO_HIDE_MS = 3000;
+const CONTROLS_AUTO_HIDE_MS = 4000;
 const EDGE_MARGIN = 10;
 
 function getViewportBounds() {

@@ -38,6 +38,7 @@ import {
 import type {
   ContentItem,
   JournalMood,
+  MediaType,
   SavedQuote,
   UserPreferences,
 } from '../types';
@@ -213,6 +214,9 @@ export function SessionPlayerModal({
 
   const [proxyFallbackToEmbed, setProxyFallbackToEmbed] = useState(false);
   const [driveAttemptStage, setDriveAttemptStage] = useState<'proxy' | 'usercontent' | 'uc' | 'embed'>('proxy');
+  const [proxyRetryCount, setProxyRetryCount] = useState(0);
+  const driveStageHandledRef = useRef<string>('');
+  const [probedMediaType, setProbedMediaType] = useState<'audio' | 'video' | null>(null);
   const [forceProxyStream, setForceProxyStream] = useState(false);
   const [selectedQuality, setSelectedQuality] = useState<VideoQualityChoice>('max');
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
@@ -260,12 +264,52 @@ export function SessionPlayerModal({
       !proxyFallbackToEmbed,
   );
 
+  // Auto-detect real Google Drive video files that were accidentally saved as mediaType='audio'
+  // (because Google Drive share links have no .mp4 extension!)
+  useEffect(() => {
+    let active = true;
+    setProbedMediaType(null);
+    if (
+      item.mediaType !== 'audio' ||
+      isChunkedMedia ||
+      offlineBlobUrl ||
+      isStandaloneApkNoServer ||
+      linkInfo?.provider !== 'Google Drive' ||
+      !linkInfo.url
+    ) {
+      return;
+    }
+    const probeUrl = resolveMediaUrl(`/api/media-probe?url=${encodeURIComponent(linkInfo.url)}`, prefs.backendBaseUrl);
+    void fetch(probeUrl)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { mediaType?: 'video' | 'audio' | 'document' | null } | null) => {
+        if (!active || !data) return;
+        if (data.mediaType === 'video') {
+          setProbedMediaType('video');
+          setPipRect((curr) => ({
+            ...computeDefaultPiPRect(16 / 9, true, 0),
+            x: curr.x,
+            y: curr.y,
+          }));
+        }
+      })
+      .catch(() => {
+        // Leave original mediaType on probe failure
+      });
+    return () => {
+      active = false;
+    };
+  }, [item.id, item.mediaType, isChunkedMedia, offlineBlobUrl, isStandaloneApkNoServer, linkInfo?.provider, linkInfo?.url, prefs.backendBaseUrl]);
+
+  const effectiveMediaType: MediaType =
+    item.mediaType === 'audio' && probedMediaType === 'video' ? 'video' : item.mediaType;
+
   // Fetch available real video resolutions for multi-resolution webpage links (e.g. Internet Archive)
   useEffect(() => {
     let active = true;
     setQualityOptions([]);
     if (
-      item.mediaType !== 'video' ||
+      effectiveMediaType !== 'video' ||
       isChunkedMedia ||
       offlineBlobUrl ||
       isStandaloneApkNoServer ||
@@ -287,7 +331,7 @@ export function SessionPlayerModal({
     return () => {
       active = false;
     };
-  }, [item.mediaType, isChunkedMedia, offlineBlobUrl, isStandaloneApkNoServer, linkInfo?.provider, linkInfo?.originalUrl, prefs.backendBaseUrl]);
+  }, [effectiveMediaType, isChunkedMedia, offlineBlobUrl, isStandaloneApkNoServer, linkInfo?.provider, linkInfo?.originalUrl, prefs.backendBaseUrl]);
 
   const isExternalDirectUrl = Boolean(
     !isChunkedMedia &&
@@ -330,9 +374,10 @@ export function SessionPlayerModal({
     if (isChunkedMedia) return chunkBlobUrl;
     if (offlineBlobUrl) return offlineBlobUrl;
     if (shouldUseMediaProxy && linkInfo?.url) {
-      const qParam = item.mediaType === 'video' && selectedQuality !== 'max' ? `&quality=${encodeURIComponent(selectedQuality)}` : '&quality=max';
-      const hintParam = `&hint=${encodeURIComponent(item.mediaType)}`;
-      return resolveMediaUrl(`/api/media-proxy?url=${encodeURIComponent(linkInfo.url)}${qParam}${hintParam}`, prefs.backendBaseUrl);
+      const qParam = effectiveMediaType === 'video' && selectedQuality !== 'max' ? `&quality=${encodeURIComponent(selectedQuality)}` : '&quality=max';
+      const hintParam = `&hint=${encodeURIComponent(effectiveMediaType)}`;
+      const retryParam = proxyRetryCount > 0 ? `&_r=${proxyRetryCount}` : '';
+      return resolveMediaUrl(`/api/media-proxy?url=${encodeURIComponent(linkInfo.url)}${qParam}${hintParam}${retryParam}`, prefs.backendBaseUrl);
     }
     if (linkInfo?.provider === 'Google Drive' && googleDriveFileId) {
       if (effectiveDriveStage === 'uc') {
@@ -343,15 +388,15 @@ export function SessionPlayerModal({
       }
     }
     return linkInfo?.url || resolveMediaUrl(item.mediaUrl, prefs.backendBaseUrl);
-  }, [isChunkedMedia, chunkBlobUrl, offlineBlobUrl, shouldUseMediaProxy, linkInfo, googleDriveFileId, effectiveDriveStage, item.mediaType, item.mediaUrl, prefs.backendBaseUrl, selectedQuality]);
+  }, [isChunkedMedia, chunkBlobUrl, offlineBlobUrl, shouldUseMediaProxy, linkInfo, googleDriveFileId, effectiveDriveStage, effectiveMediaType, item.mediaUrl, prefs.backendBaseUrl, selectedQuality, proxyRetryCount]);
 
   const activeEmbedUrl = useMemo(() => {
     const baseEmbed = resolvedEmbedOverride || linkInfo?.embedUrl;
     if (!baseEmbed) return undefined;
-    return item.mediaType === 'video'
+    return effectiveMediaType === 'video'
       ? applyEmbedQuality(baseEmbed, linkInfo?.provider, selectedQuality)
       : baseEmbed;
-  }, [resolvedEmbedOverride, linkInfo?.embedUrl, linkInfo?.provider, item.mediaType, selectedQuality]);
+  }, [resolvedEmbedOverride, linkInfo?.embedUrl, linkInfo?.provider, effectiveMediaType, selectedQuality]);
 
   const resolvedDownloadUrl = useMemo(() => {
     if (isChunkedMedia) return chunkBlobUrl;
@@ -375,12 +420,46 @@ export function SessionPlayerModal({
         ? true
         : !isEmbedMode && !isBrowserOnlyLink && resolvedMediaUrl && (isValidSafeHref(resolvedMediaUrl) || resolvedMediaUrl.includes('/api/media-proxy')),
   );
-  const isVideo = item.mediaType === 'video' && hasRealMedia;
-  const isVideoEmbed = item.mediaType === 'video' && isEmbedMode && Boolean(activeEmbedUrl);
+  const isVideo = effectiveMediaType === 'video' && hasRealMedia;
+  const isVideoEmbed = effectiveMediaType === 'video' && isEmbedMode && Boolean(activeEmbedUrl);
   const isGoogleDriveProxyCandidate = isServerExtractedCandidate;
-  const isAudio = item.mediaType === 'audio' && hasRealMedia;
-  const isDocument = item.mediaType === 'document';
+  const isAudio = effectiveMediaType === 'audio' && hasRealMedia;
+  const isDocument = effectiveMediaType === 'document';
   const isTemplatePreview = !hasRealMedia && !isEmbedMode && !isBrowserOnlyLink && !isChunkedMedia && !isDocument && cues.length > 0;
+
+  // Atomic Google Drive fallback guard so <source onError> and <video onError> can never double-fire and skip stages
+  const advanceGoogleDriveStage = useCallback(
+    (failedStage: 'proxy' | 'usercontent' | 'uc', isTransientNetworkError = false): boolean => {
+      if (linkInfo?.provider !== 'Google Drive' || isChunkedMedia || offlineBlobUrl) return false;
+      const stageToken = `${item.id}:${failedStage}:${proxyRetryCount}`;
+      if (driveStageHandledRef.current === stageToken) return true;
+      driveStageHandledRef.current = stageToken;
+
+      if (failedStage === 'proxy') {
+        if (proxyRetryCount < 1 && (isTransientNetworkError || !isStandaloneApkNoServer)) {
+          setProxyRetryCount((c) => c + 1);
+          setMediaError('');
+          return true;
+        }
+        setDriveAttemptStage('usercontent');
+        setMediaError('');
+        return true;
+      }
+      if (failedStage === 'usercontent' && googleDriveFileId) {
+        setDriveAttemptStage('uc');
+        setMediaError('');
+        return true;
+      }
+      if (linkInfo.embedUrl && !proxyFallbackToEmbed) {
+        setDriveAttemptStage('embed');
+        setProxyFallbackToEmbed(true);
+        setMediaError('');
+        return true;
+      }
+      return false;
+    },
+    [linkInfo?.provider, linkInfo?.embedUrl, isChunkedMedia, offlineBlobUrl, item.id, proxyRetryCount, isStandaloneApkNoServer, googleDriveFileId, proxyFallbackToEmbed],
+  );
 
   const estimatedDuration = useMemo(() => {
     if (item.durationSec > 0) return item.durationSec;
@@ -458,6 +537,9 @@ export function SessionPlayerModal({
     setMediaError('');
     setProxyFallbackToEmbed(false);
     setDriveAttemptStage('proxy');
+    setProxyRetryCount(0);
+    driveStageHandledRef.current = '';
+    setProbedMediaType(null);
     setForceProxyStream(false);
     setSelectedQuality('max');
     setQualityMenuOpen(false);
@@ -987,7 +1069,7 @@ export function SessionPlayerModal({
     <>
       {isAudio && (
         <audio
-          key={`audio-${item.id}-${effectiveDriveStage}-${forceProxyStream ? 'p' : 'd'}`}
+          key={`audio-${item.id}-${effectiveDriveStage}-${proxyRetryCount}-${forceProxyStream ? 'p' : 'd'}`}
           ref={(el) => {
             if (!isVideo) mediaRef.current = el;
           }}
@@ -1000,24 +1082,10 @@ export function SessionPlayerModal({
           onEnded={handleMediaEnded}
           onError={(e) => {
             // Never fall back on benign browser abort (MEDIA_ERR_ABORTED === 1)
-            if (e.currentTarget.error?.code === 1) return;
-            if (linkInfo?.provider === 'Google Drive' && !isChunkedMedia && !offlineBlobUrl) {
-              if (effectiveDriveStage === 'proxy') {
-                setDriveAttemptStage('usercontent');
-                setMediaError('');
-                return;
-              }
-              if (effectiveDriveStage === 'usercontent' && googleDriveFileId) {
-                setDriveAttemptStage('uc');
-                setMediaError('');
-                return;
-              }
-              if (linkInfo.embedUrl && !proxyFallbackToEmbed) {
-                setDriveAttemptStage('embed');
-                setProxyFallbackToEmbed(true);
-                setMediaError('');
-                return;
-              }
+            const errCode = e.currentTarget.error?.code;
+            if (errCode === 1) return;
+            if (effectiveDriveStage !== 'embed' && advanceGoogleDriveStage(effectiveDriveStage, errCode === 2)) {
+              return;
             }
             if (isGoogleDriveProxyCandidate && linkInfo?.embedUrl) {
               setProxyFallbackToEmbed(true);
@@ -1090,7 +1158,7 @@ export function SessionPlayerModal({
           }`}
         >
           <video
-            key={`video-${item.id}-${effectiveDriveStage}-${forceProxyStream ? 'p' : 'd'}`}
+            key={`video-${item.id}-${effectiveDriveStage}-${proxyRetryCount}-${forceProxyStream ? 'p' : 'd'}`}
             ref={(el) => {
               mediaRef.current = el;
             }}
@@ -1108,24 +1176,10 @@ export function SessionPlayerModal({
             onEnded={handleMediaEnded}
             onError={(e) => {
               // Never fall back on benign browser abort (MEDIA_ERR_ABORTED === 1)
-              if (e.currentTarget.error?.code === 1) return;
-              if (linkInfo?.provider === 'Google Drive' && !isChunkedMedia && !offlineBlobUrl) {
-                if (effectiveDriveStage === 'proxy') {
-                  setDriveAttemptStage('usercontent');
-                  setMediaError('');
-                  return;
-                }
-                if (effectiveDriveStage === 'usercontent' && googleDriveFileId) {
-                  setDriveAttemptStage('uc');
-                  setMediaError('');
-                  return;
-                }
-                if (linkInfo.embedUrl && !proxyFallbackToEmbed) {
-                  setDriveAttemptStage('embed');
-                  setProxyFallbackToEmbed(true);
-                  setMediaError('');
-                  return;
-                }
+              const errCode = e.currentTarget.error?.code;
+              if (errCode === 1) return;
+              if (effectiveDriveStage !== 'embed' && advanceGoogleDriveStage(effectiveDriveStage, errCode === 2)) {
+                return;
               }
               if (isGoogleDriveProxyCandidate && linkInfo?.embedUrl) {
                 setProxyFallbackToEmbed(true);
@@ -1162,14 +1216,7 @@ export function SessionPlayerModal({
                 src={resolvedMediaUrl}
                 type="video/mp4"
                 onError={() => {
-                  if (effectiveDriveStage === 'usercontent' && googleDriveFileId) {
-                    setDriveAttemptStage('uc');
-                    setMediaError('');
-                  } else if (linkInfo?.embedUrl && !proxyFallbackToEmbed) {
-                    setDriveAttemptStage('embed');
-                    setProxyFallbackToEmbed(true);
-                    setMediaError('');
-                  }
+                  advanceGoogleDriveStage(effectiveDriveStage, false);
                 }}
               />
             )}
@@ -1679,7 +1726,7 @@ export function SessionPlayerModal({
                       <div className="w-full flex flex-col items-center space-y-2">
                         <div
                           className={`relative w-full max-w-full mx-auto overflow-hidden rounded-2xl bg-black shadow-sm ${
-                            item.mediaType === 'audio' ? 'h-44' : 'aspect-video max-h-[64vh]'
+                            effectiveMediaType === 'audio' ? 'h-44' : 'aspect-video max-h-[64vh]'
                           }`}
                         >
                           <iframe
@@ -1703,7 +1750,7 @@ export function SessionPlayerModal({
                         <div className="flex flex-col items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 text-center">
                           <div className="flex flex-wrap items-center justify-center gap-2">
                             <span>Streaming from {linkInfo?.provider}</span>
-                            {item.mediaType === 'video' && ['YouTube', 'Vimeo', 'Dailymotion'].includes(linkInfo?.provider || '') && (
+                            {effectiveMediaType === 'video' && ['YouTube', 'Vimeo', 'Dailymotion'].includes(linkInfo?.provider || '') && (
                               <div className="inline-flex items-center gap-1 rounded-full bg-slate-200/80 dark:bg-slate-800/80 px-1.5 py-0.5">
                                 <Settings2 className="h-3 w-3 opacity-75" />
                                 {(['max', '1080', '720', '480', '360'] as VideoQualityChoice[]).map((q) => (
@@ -1736,6 +1783,8 @@ export function SessionPlayerModal({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  driveStageHandledRef.current = '';
+                                  setProxyRetryCount(0);
                                   setProxyFallbackToEmbed(false);
                                   setDriveAttemptStage('proxy');
                                   setMediaError('');

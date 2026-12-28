@@ -790,6 +790,150 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
     }
   });
 
+  // Helper to extract filename from Content-Disposition header
+  function extractFilenameFromDisposition(disposition: string | null): string {
+    if (!disposition) return '';
+    const utf8Match = disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+    if (utf8Match?.[1]) {
+      try {
+        return decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ''));
+      } catch {
+        return utf8Match[1].trim();
+      }
+    }
+    const plainMatch = disposition.match(/filename\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\s]+))/i);
+    return (plainMatch?.[1] || plainMatch?.[2] || plainMatch?.[3] || '').trim();
+  }
+
+  function inferMimeFromFilenameOrUrl(nameOrUrl: string, fallbackHint?: string): string {
+    const lower = nameOrUrl.toLowerCase();
+    if (/\.(mp4|m4v)(\?|$|#)/.test(lower) || lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video/mp4';
+    if (/\.(webm)(\?|$|#)/.test(lower) || lower.endsWith('.webm')) return 'video/webm';
+    if (/\.(mov)(\?|$|#)/.test(lower) || lower.endsWith('.mov')) return 'video/quicktime';
+    if (/\.(mkv)(\?|$|#)/.test(lower) || lower.endsWith('.mkv')) return 'video/x-matroska';
+    if (/\.(3gp)(\?|$|#)/.test(lower) || lower.endsWith('.3gp')) return 'video/3gpp';
+    if (/\.(ogv)(\?|$|#)/.test(lower) || lower.endsWith('.ogv')) return 'video/ogg';
+    if (/\.(avi)(\?|$|#)/.test(lower) || lower.endsWith('.avi')) return 'video/x-msvideo';
+    if (/\.(mp3)(\?|$|#)/.test(lower) || lower.endsWith('.mp3')) return 'audio/mpeg';
+    if (/\.(m4a)(\?|$|#)/.test(lower) || lower.endsWith('.m4a')) return 'audio/mp4';
+    if (/\.(aac)(\?|$|#)/.test(lower) || lower.endsWith('.aac')) return 'audio/aac';
+    if (/\.(ogg|opus)(\?|$|#)/.test(lower) || lower.endsWith('.ogg') || lower.endsWith('.opus')) return 'audio/ogg';
+    if (/\.(wav)(\?|$|#)/.test(lower) || lower.endsWith('.wav')) return 'audio/wav';
+    if (/\.(flac)(\?|$|#)/.test(lower) || lower.endsWith('.flac')) return 'audio/flac';
+    if (/\.(pdf)(\?|$|#)/.test(lower) || lower.endsWith('.pdf')) return 'application/pdf';
+    if (fallbackHint === 'audio') return 'audio/mpeg';
+    return 'video/mp4';
+  }
+
+  function inferMediaTypeFromMimeOrName(mime: string, fileName: string): 'video' | 'audio' | 'document' | null {
+    const m = mime.toLowerCase();
+    const f = fileName.toLowerCase();
+    if (m.startsWith('video/') || /\.(mp4|m4v|webm|mov|mkv|3gp|ogv|avi)$/.test(f)) return 'video';
+    if (m.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|aac|flac|opus)$/.test(f)) return 'audio';
+    if (m === 'application/pdf' || /\.(pdf|epub|txt|doc|docx)$/.test(f)) return 'document';
+    return null;
+  }
+
+  // Lightweight probe endpoint to detect real mediaType (video vs audio) & filename for Google Drive / extensionless links
+  app.options('/api/media-probe', (_req: Request, res: Response) => {
+    applyCorsHeaders(res);
+    res.status(204).end();
+  });
+
+  app.get('/api/media-probe', async (req: Request, res: Response) => {
+    applyCorsHeaders(res);
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Missing url parameter.' });
+      return;
+    }
+    try {
+      const fetchHeadish = async (startUrl: string): Promise<{ r: globalThis.Response; finalUrl: string }> => {
+        let url = startUrl;
+        let lastResp: globalThis.Response | null = null;
+        for (let hop = 0; hop <= 6; hop++) {
+          await assertSafePublicUrl(url);
+          const r = await fetch(url, {
+            redirect: 'manual',
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              Accept: '*/*',
+              Range: 'bytes=0-1',
+            },
+          });
+          if (r.status >= 300 && r.status < 400) {
+            const loc = r.headers.get('location');
+            if (r.body) void r.body.cancel().catch(() => {});
+            if (!loc) {
+              lastResp = r;
+              break;
+            }
+            url = new URL(loc, url).href;
+            continue;
+          }
+          lastResp = r;
+          break;
+        }
+        if (!lastResp) throw new Error('Too many redirects.');
+        return { r: lastResp, finalUrl: url };
+      };
+
+      let { r, finalUrl } = await fetchHeadish(rawUrl);
+      let ct = (r.headers.get('content-type') || '').toLowerCase();
+      let disp = r.headers.get('content-disposition');
+      let fileName = extractFilenameFromDisposition(disp);
+
+      // Follow Google Drive virus-scan confirmation form if HTML came back
+      const isDrive = /drive\.google\.com|drive\.usercontent\.google\.com|googleusercontent\.com/i.test(finalUrl) ||
+        /drive\.google\.com|drive\.usercontent\.google\.com/i.test(rawUrl);
+      if (ct.includes('text/html') && isDrive) {
+        const html = await r.text();
+        let nextUrl = '';
+        const formMatch = html.match(/<form[^>]+action=["']([^"']+)["'][^>]*>([\s\S]*?)<\/form>/i);
+        if (formMatch?.[1]) {
+          try {
+            const actionUrl = new URL(formMatch[1].replace(/&amp;/g, '&'), finalUrl);
+            for (const im of formMatch[2].matchAll(/<input[^>]+name=["']([^"']+)["'][^>]*value=["']([^"']*)["'][^>]*>/gi)) {
+              actionUrl.searchParams.set(im[1], im[2].replace(/&amp;/g, '&'));
+            }
+            for (const im of formMatch[2].matchAll(/<input[^>]+value=["']([^"']*)["'][^>]*name=["']([^"']+)["'][^>]*>/gi)) {
+              if (!actionUrl.searchParams.has(im[2])) actionUrl.searchParams.set(im[2], im[1].replace(/&amp;/g, '&'));
+            }
+            if (!actionUrl.searchParams.has('confirm')) actionUrl.searchParams.set('confirm', 't');
+            nextUrl = actionUrl.toString();
+          } catch {
+            nextUrl = '';
+          }
+        }
+        // Fallback: grab filename from Google Drive HTML title/notice if present
+        const htmlFileMatch = html.match(/class=["']uc-name-size["'][^>]*>\s*<a[^>]*>([^<]+)<\/a>/i) ||
+          html.match(/<title>([^<]+?)\s*-\s*Google Drive<\/title>/i);
+        if (htmlFileMatch?.[1] && !fileName) {
+          fileName = htmlFileMatch[1].trim();
+        }
+        if (nextUrl) {
+          const followed = await fetchHeadish(nextUrl);
+          r = followed.r;
+          finalUrl = followed.finalUrl;
+          ct = (r.headers.get('content-type') || '').toLowerCase();
+          disp = r.headers.get('content-disposition');
+          fileName = extractFilenameFromDisposition(disp) || fileName;
+        }
+      }
+
+      if (r.body) void r.body.cancel().catch(() => {});
+      const sizeHeader = r.headers.get('content-range')?.split('/')[1] || r.headers.get('content-length') || '';
+      const sizeBytes = Number.parseInt(sizeHeader, 10) || 0;
+      const mimeType = ct.includes('octet-stream')
+        ? inferMimeFromFilenameOrUrl(fileName || finalUrl)
+        : ct.split(';')[0]?.trim() || '';
+      const mediaType = inferMediaTypeFromMimeOrName(mimeType, fileName || finalUrl);
+      res.json({ mediaType, mimeType, fileName, sizeBytes });
+    } catch {
+      res.json({ mediaType: null, mimeType: '', fileName: '', sizeBytes: 0 });
+    }
+  });
+
   // Stream public media/files cleanly with CORS, Range seeking & highest-quality default selection
   app.get('/api/media-proxy', async (req: Request, res: Response) => {
     applyCorsHeaders(res);
@@ -966,10 +1110,33 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
           }
 
           if (nextUrl) {
-            const followed = await fetchFollowing(nextUrl, true, current);
+            let followed = await fetchFollowing(nextUrl, true, current);
+            if (followed.r.status === 416 && rangeHeader) {
+              followed = await fetchFollowing(nextUrl, false, current);
+            }
             resp = followed.r;
             current = followed.finalUrl;
-          } else {
+          }
+
+          // If still HTML (virus-scan page didn't parse cleanly or cookie required), try drive.google.com/uc once
+          const retryCt = (resp.headers.get('content-type') || '').toLowerCase();
+          if (retryCt.includes('text/html')) {
+            const idFallback =
+              current.match(/[?&]id=([a-zA-Z0-9_-]{10,})/) ||
+              rawUrl.match(/[?&]id=([a-zA-Z0-9_-]{10,})/) ||
+              rawUrl.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+            if (idFallback?.[1]) {
+              const ucUrl = `https://drive.google.com/uc?export=download&confirm=t&id=${encodeURIComponent(idFallback[1])}`;
+              let ucResp = await fetchFollowing(ucUrl, true, 'https://drive.google.com/');
+              if (ucResp.r.status === 416 && rangeHeader) {
+                ucResp = await fetchFollowing(ucUrl, false, 'https://drive.google.com/');
+              }
+              resp = ucResp.r;
+              current = ucResp.finalUrl;
+            }
+          }
+
+          if ((resp.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
             res.status(415).json({ error: 'Google Drive returned a webpage instead of a direct media stream. Ensure the file is shared as "Anyone with the link".' });
             return;
           }
@@ -1045,18 +1212,10 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
         res.status(415).json({ error: 'Upstream returned HTML instead of a direct media stream.' });
         return;
       }
-      // Help Android Chrome play octet-stream videos/audios returned by Google Drive / CDNs
+      // Help Android Chrome play octet-stream videos/audios returned by Google Drive / CDNs using Content-Disposition filename first!
+      const dispositionFilename = extractFilenameFromDisposition(resp.headers.get('content-disposition'));
       if (finalContentType.toLowerCase().includes('octet-stream')) {
-        const lower = current.toLowerCase();
-        if (lower.includes('.mp3')) finalContentType = 'audio/mpeg';
-        else if (lower.includes('.m4a')) finalContentType = 'audio/mp4';
-        else if (lower.includes('.aac')) finalContentType = 'audio/aac';
-        else if (lower.includes('.ogg') || lower.includes('.opus')) finalContentType = 'audio/ogg';
-        else if (lower.includes('.wav')) finalContentType = 'audio/wav';
-        else if (lower.includes('.webm')) finalContentType = 'video/webm';
-        else if (lower.includes('.mov')) finalContentType = 'video/quicktime';
-        else if (mediaHint === 'audio') finalContentType = 'audio/mpeg';
-        else finalContentType = 'video/mp4';
+        finalContentType = inferMimeFromFilenameOrUrl(dispositionFilename || current, mediaHint);
       }
 
       const finalLen = resp.headers.get('content-length');

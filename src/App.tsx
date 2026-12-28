@@ -128,6 +128,7 @@ import { StartupSplash } from './components/StartupSplash';
 import type { BibleRefTarget } from './lib/bibleRefParser';
 import { checkAndFireDailyReminder, showDailyNotification } from './lib/dailyReminder';
 import { BroadcastsModal, getBroadcastTimeMs } from './components/BroadcastsModal';
+import { ResourcesHubView, type ResourcePartner } from './components/ResourcesHubView';
 import { applyUiFont } from './lib/fonts';
 import { tr } from './lib/i18n';
 
@@ -202,6 +203,7 @@ function RighteousLivingApp() {
   const [authError, setAuthError] = useState('');
 
   const [activeView, setActiveView] = useState<AppView>('today');
+  const [openPartnerHub, setOpenPartnerHub] = useState<ResourcePartner | null>(null);
   const [showSplash, setShowSplash] = useState(true);
   const [bibleJumpTarget, setBibleJumpTarget] = useState<(BibleRefTarget & { token: number }) | null>(null);
   const [prefs, setPrefs] = useState<UserPreferences>(loadLocalPrefs);
@@ -1542,8 +1544,8 @@ function RighteousLivingApp() {
                 </section>
               )}
 
-              {/* Prayer-Hour Quick Launch Row (Daily Prayer & Daily Examen only) */}
-              <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Prayer-Hour Quick Launch Row (Daily Prayer & Daily Examen 2 in a row) */}
+              <section className="grid grid-cols-2 gap-2.5 sm:gap-3">
                 {[
                   {
                     label: tr(uiLang, 'today.dailyPrayer'),
@@ -1571,14 +1573,57 @@ function RighteousLivingApp() {
                   <button
                     key={label}
                     onClick={onClick}
-                    className="text-left rounded-2xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 p-4 hover:border-[var(--accent)]/60 transition-colors flex items-center gap-3.5"
+                    className="text-left rounded-2xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 px-3 py-3 sm:p-4 hover:border-[var(--accent)]/60 transition-colors flex items-center gap-2.5 sm:gap-3.5"
                   >
-                    <span className={`flex h-10 w-10 items-center justify-center rounded-xl shadow-sm shrink-0 ${iconBg}`}>
-                      <Icon className="h-5 w-5" />
+                    <span className={`flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-xl shadow-sm shrink-0 ${iconBg}`}>
+                      <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
                     </span>
                     <span className="min-w-0">
-                      <span className={`block font-display text-sm font-bold truncate ${titleClass}`}>{label}</span>
-                      <span className="block text-xs text-slate-500 dark:text-slate-400 truncate">{sub}</span>
+                      <span className={`block font-display text-xs sm:text-sm font-bold truncate ${titleClass}`}>{label}</span>
+                      <span className="block text-[10px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">{sub}</span>
+                    </span>
+                  </button>
+                ))}
+              </section>
+
+              {/* Trusted Daily Websites — compact 2-in-a-row in-app word links */}
+              <section className="grid grid-cols-2 gap-2.5">
+                {(
+                  [
+                    {
+                      id: 'biblecom' as ResourcePartner,
+                      label: 'Bible.com',
+                      sub: 'Read & plans',
+                      Icon: BookOpen,
+                      iconBg: 'bg-gradient-to-br from-sky-500 to-blue-600 text-white',
+                      titleClass: 'text-sky-700 dark:text-sky-300',
+                    },
+                    {
+                      id: 'prayasyougo' as ResourcePartner,
+                      label: 'Pray as You Go',
+                      sub: 'Daily audio prayer',
+                      Icon: Headphones,
+                      iconBg: 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white',
+                      titleClass: 'text-emerald-700 dark:text-emerald-300',
+                    },
+                  ]
+                ).map(({ id, label, sub, Icon, iconBg, titleClass }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setOpenPartnerHub(id)}
+                    className="text-left rounded-2xl bg-white dark:bg-[#1a1d24] border border-slate-200/80 dark:border-slate-800/80 px-3 py-2.5 hover:border-[var(--accent)]/60 transition-colors flex items-center gap-2.5"
+                  >
+                    <span className={`flex h-8 w-8 items-center justify-center rounded-lg shadow-sm shrink-0 ${iconBg}`}>
+                      <Icon className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className={`block font-display text-xs sm:text-sm font-bold truncate leading-tight ${titleClass}`}>
+                        {label}
+                      </span>
+                      <span className="block text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {sub}
+                      </span>
                     </span>
                   </button>
                 ))}
@@ -2152,6 +2197,27 @@ function RighteousLivingApp() {
           </div>
         </div>
       </footer>
+              {/* In-App Partner Websites Hub (Bible.com, Pray as You Go, GRN, DBS) */}
+      <AnimatePresence>
+        {openPartnerHub && (
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            transition={{ duration: 0.16 }}
+            className="fixed inset-0 z-50 overflow-y-auto bg-[#f8fafd] dark:bg-[#0f1115] px-4 sm:px-6 py-4 pt-safe"
+          >
+            <div className="max-w-5xl mx-auto">
+              <ResourcesHubView
+                initialPartner={openPartnerHub}
+                visiblePartners={['biblecom', 'prayasyougo', 'grn', 'dbs']}
+                onBack={() => setOpenPartnerHub(null)}
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Real-time Developer Updates & Announcements Inbox */}
       <BroadcastsModal
         open={broadcastsOpen}

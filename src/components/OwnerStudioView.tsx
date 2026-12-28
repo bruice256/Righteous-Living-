@@ -1122,6 +1122,27 @@ export function OwnerStudioView({
                         mediaType: resolved.inferredMediaType || prev.mediaType,
                         fileName: finalUrl ? finalUrl.split('/').pop()?.split('?')[0]?.slice(0, 120) || resolved.provider : '',
                       }));
+                      // Auto-detect real media type (video vs audio) for Google Drive & extensionless links
+                      if (resolved.mode === 'direct' && !resolved.inferredMediaType && finalUrl.startsWith('http')) {
+                        const probeUrl = `/api/media-probe?url=${encodeURIComponent(finalUrl)}`;
+                        void fetch(probeUrl)
+                          .then((r) => (r.ok ? r.json() : null))
+                          .then((data: { mediaType?: 'video' | 'audio' | 'document' | null; fileName?: string; mimeType?: string } | null) => {
+                            if (!data) return;
+                            setDraft((prev) => {
+                              if (prev.mediaUrl !== finalUrl) return prev;
+                              return {
+                                ...prev,
+                                mediaType: data.mediaType || prev.mediaType,
+                                fileName: data.fileName ? data.fileName.slice(0, 120) : prev.fileName,
+                                mimeType: data.mimeType || prev.mimeType,
+                              };
+                            });
+                          })
+                          .catch(() => {
+                            // Ignore probe failure gracefully
+                          });
+                      }
                     }}
                     placeholder="https://... (auto-converts Google Drive, Dropbox, GitHub, YouTube, SoundCloud, Spotify, etc.)"
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none"

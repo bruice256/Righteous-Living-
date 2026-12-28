@@ -17,12 +17,8 @@ import {
   Loader2,
   Globe2,
   ShieldCheck,
-  Camera,
   Mic,
-  MapPin,
   HardDrive,
-  Users,
-  Clipboard,
   PictureInPicture2,
   Sliders,
   RotateCcw,
@@ -62,16 +58,10 @@ interface SettingsViewProps {
 type PermStatus = 'granted' | 'denied' | 'prompt' | 'supported' | 'unsupported';
 
 const ANDROID_APK_PERMISSIONS = [
-  'SYSTEM_ALERT_WINDOW (Floating window over other apps)',
   'POST_NOTIFICATIONS (Daily prayer & reminder alerts)',
-  'CAMERA (Scan, photo & media capture)',
-  'RECORD_AUDIO (Voice recording & transcription)',
-  'READ_CONTACTS (Share & invite contacts)',
-  'READ_MEDIA_AUDIO / VIDEO / IMAGES (Device media)',
-  'MANAGE_EXTERNAL_STORAGE (Full internal file explorer)',
+  'RECORD_AUDIO (Voice messages in Fellowship Chat)',
   'FOREGROUND_SERVICE_MEDIA_PLAYBACK (Background audio/video)',
   'WAKE_LOCK (Keep playback & screen awake)',
-  'ACCESS_FINE_LOCATION / ACCESS_COARSE_LOCATION',
   'supportsPictureInPicture="true" (Native floating video)',
 ];
 
@@ -107,12 +97,8 @@ export function SettingsView({
 
   const [permState, setPermState] = useState<Record<string, PermStatus>>({
     notifications: 'prompt',
-    camera: 'prompt',
     microphone: 'prompt',
-    geolocation: 'prompt',
     storage: 'prompt',
-    clipboard: 'supported',
-    contacts: 'unsupported',
     wakelock: 'unsupported',
     pip: 'unsupported',
   });
@@ -136,12 +122,8 @@ export function SettingsView({
             : Notification.permission === 'denied'
               ? 'denied'
               : 'prompt',
-      camera: 'mediaDevices' in navigator ? 'prompt' : 'unsupported',
       microphone: 'mediaDevices' in navigator ? 'prompt' : 'unsupported',
-      geolocation: 'geolocation' in navigator ? 'prompt' : 'unsupported',
       storage: typeof navigator.storage?.persist === 'function' ? 'prompt' : 'unsupported',
-      clipboard: navigator.clipboard ? 'supported' : 'unsupported',
-      contacts: 'contacts' in navigator ? 'supported' : 'unsupported',
       wakelock: 'wakeLock' in navigator ? 'supported' : 'unsupported',
       pip:
         typeof document !== 'undefined' && 'pictureInPictureEnabled' in document && document.pictureInPictureEnabled
@@ -150,19 +132,12 @@ export function SettingsView({
     };
 
     if (navigator.permissions?.query) {
-      const checkName = async (name: PermissionName, key: string) => {
-        try {
-          const st = await navigator.permissions.query({ name });
-          next[key] = st.state;
-        } catch {
-          // unsupported query name on this browser
-        }
-      };
-      await Promise.all([
-        checkName('camera' as PermissionName, 'camera'),
-        checkName('microphone' as PermissionName, 'microphone'),
-        checkName('geolocation' as PermissionName, 'geolocation'),
-      ]);
+      try {
+        const st = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+        next.microphone = st.state;
+      } catch {
+        // unsupported query name on this browser
+      }
     }
 
     if (navigator.storage?.persisted) {
@@ -191,19 +166,10 @@ export function SettingsView({
             ? 'Notifications allowed!'
             : 'Notifications were blocked in browser settings.',
         );
-      } else if (key === 'camera' && navigator.mediaDevices?.getUserMedia) {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-        stream.getTracks().forEach((t) => t.stop());
-        onNotice?.('Camera permission granted!');
       } else if (key === 'microphone' && navigator.mediaDevices?.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         stream.getTracks().forEach((t) => t.stop());
-        onNotice?.('Microphone permission granted!');
-      } else if (key === 'geolocation' && 'geolocation' in navigator) {
-        await new Promise<void>((resolve, reject) => {
-          navigator.geolocation.getCurrentPosition(() => resolve(), reject, { timeout: 8000 });
-        });
-        onNotice?.('Location permission granted!');
+        onNotice?.('Microphone permission granted for Fellowship voice messages!');
       } else if (key === 'storage' && navigator.storage?.persist) {
         const ok = await navigator.storage.persist();
         onNotice?.(
@@ -211,15 +177,6 @@ export function SettingsView({
             ? 'Persistent offline storage granted!'
             : 'Browser declined persistent storage lock.',
         );
-      } else if (key === 'contacts' && 'contacts' in navigator) {
-        const navContacts = navigator as unknown as {
-          contacts: { select: (props: string[], opts?: { multiple?: boolean }) => Promise<unknown[]> };
-        };
-        await navContacts.contacts.select(['name', 'tel'], { multiple: false });
-        onNotice?.('Contacts access works on this device.');
-      } else if (key === 'clipboard' && navigator.clipboard?.readText) {
-        await navigator.clipboard.readText();
-        onNotice?.('Clipboard access allowed!');
       }
     } catch {
       onNotice?.(`Could not enable ${key} right now (check browser/system settings).`);
@@ -238,25 +195,14 @@ export function SettingsView({
       }
       if (navigator.mediaDevices?.getUserMedia) {
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
-          stream.getTracks().forEach((t) => t.stop());
+          const aStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          aStream.getTracks().forEach((t) => t.stop());
         } catch {
-          // try audio alone if no camera
-          try {
-            const aStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            aStream.getTracks().forEach((t) => t.stop());
-          } catch {
-            // ignore
-          }
+          // ignore if blocked or unavailable
         }
       }
-      if ('geolocation' in navigator) {
-        await new Promise<void>((resolve) => {
-          navigator.geolocation.getCurrentPosition(() => resolve(), () => resolve(), { timeout: 6000 });
-        });
-      }
       await refreshPermissions();
-      onNotice?.('All browser-supported permissions requested! For floating window over other apps, install the bundled Android APK.');
+      onNotice?.('All app permissions checked and updated.');
     } finally {
       setRequestingAll(false);
     }
@@ -340,12 +286,8 @@ export function SettingsView({
 
   const permissionItems = [
     { key: 'notifications', label: 'Notifications', desc: 'Daily prayer reminders & alerts', Icon: Bell, requestable: true },
-    { key: 'camera', label: 'Camera', desc: 'Capture photos & media directly', Icon: Camera, requestable: true },
-    { key: 'microphone', label: 'Microphone', desc: 'Live recording & AI transcription', Icon: Mic, requestable: true },
-    { key: 'geolocation', label: 'Location', desc: 'Regional fellowship & time context', Icon: MapPin, requestable: true },
+    { key: 'microphone', label: 'Microphone', desc: 'Voice messages in Fellowship Chat', Icon: Mic, requestable: true },
     { key: 'storage', label: 'Persistent Storage', desc: 'Protect offline downloads & files', Icon: HardDrive, requestable: true },
-    { key: 'contacts', label: 'Contacts Picker', desc: 'Pick contacts to share sessions', Icon: Users, requestable: permState.contacts !== 'unsupported' },
-    { key: 'clipboard', label: 'Clipboard', desc: 'Copy & paste links and transcripts', Icon: Clipboard, requestable: true },
     { key: 'pip', label: 'Floating Video (PiP)', desc: 'Pop-out video while multitasking', Icon: PictureInPicture2, requestable: false },
     { key: 'wakelock', label: 'Keep Screen Awake', desc: 'Prevent sleep while reading/praying', Icon: Monitor, requestable: false },
   ];
@@ -597,7 +539,7 @@ export function SettingsView({
             View All Native Android Permissions Bundled in APK Kit ({ANDROID_APK_PERMISSIONS.length})
           </summary>
           <p className="mt-2 text-slate-500 leading-relaxed">
-            Web browsers cannot display floating windows over other Android apps or grant all-files storage without native installation. Our downloadable APK Kit includes <code className="font-mono">AndroidManifest.permissions.xml</code> with:
+            Our downloadable APK Kit includes <code className="font-mono">AndroidManifest.permissions.xml</code> for native Android playback and reminders:
           </p>
           <ul className="mt-2 list-disc pl-4 space-y-1 text-slate-600 dark:text-slate-300">
             {ANDROID_APK_PERMISSIONS.map((p) => (
@@ -614,7 +556,7 @@ export function SettingsView({
           <h2 className="font-display text-base font-semibold">Standalone Offline Android APK</h2>
         </div>
         <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-          Download the updated <strong>offline-first APK Project Kit (.zip)</strong> — it bundles the entire <strong>{appSettings.appName}</strong> interface, icons, Bible, Daily Prayer, Daily Examen, and full <code className="font-mono text-xs">AndroidManifest.permissions.xml</code> (including floating overlay, Picture-in-Picture, media, camera, mic, contacts, notifications &amp; storage permissions).
+          Download the updated <strong>offline-first APK Project Kit (.zip)</strong> — it bundles the entire <strong>{appSettings.appName}</strong> interface, icons, Bible, Daily Prayer, Daily Examen, and <code className="font-mono text-xs">AndroidManifest.permissions.xml</code> (notifications, Fellowship voice messages, background playback, wake lock &amp; Picture-in-Picture).
         </p>
 
         <div className="flex flex-wrap items-center gap-3">

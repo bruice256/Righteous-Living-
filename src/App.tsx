@@ -51,6 +51,7 @@ import {
   Clock,
   MessageCircle,
   Bell,
+  X,
 } from 'lucide-react';
 import { deleteObject, ref as storageRef } from 'firebase/storage';
 import {
@@ -156,6 +157,13 @@ function saveJson(key: string, value: unknown): void {
   }
 }
 
+function compareByTitleAlpha(a: ContentItem, b: ContentItem): number {
+  return (a.title || '').localeCompare(b.title || '', undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+}
+
 function loadLocalPrefs(): UserPreferences {
   try {
     const raw = localStorage.getItem(PREFS_LOCAL_KEY);
@@ -204,6 +212,8 @@ function RighteousLivingApp() {
 
   const [activeView, setActiveView] = useState<AppView>('today');
   const [openPartnerHub, setOpenPartnerHub] = useState<ResourcePartner | null>(null);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [globalSearchQuery, setGlobalSearchQuery] = useState('');
   const [showSplash, setShowSplash] = useState(true);
   const [bibleJumpTarget, setBibleJumpTarget] = useState<(BibleRefTarget & { token: number }) | null>(null);
   const [prefs, setPrefs] = useState<UserPreferences>(loadLocalPrefs);
@@ -524,12 +534,12 @@ function RighteousLivingApp() {
       const snap = await getDocs(q);
       const list: ContentItem[] = snap.docs
         .map((d) => ({ ...(d.data() as ContentItem), id: d.id }))
-        .sort((a, b) => (a.publishDate < b.publishDate ? 1 : a.publishDate > b.publishDate ? -1 : 0));
+        .sort(compareByTitleAlpha);
       setContentItems(list);
     } catch (err) {
       // Fallback to offline records cleanly when offline
       if (!navigator.onLine) {
-        setContentItems(getOfflineRecords().map((r) => r.item));
+        setContentItems(getOfflineRecords().map((r) => r.item).sort(compareByTitleAlpha));
       } else {
         console.warn('Content fetch note:', err);
       }
@@ -1117,9 +1127,7 @@ function RighteousLivingApp() {
 
       setContentItems((prev) => {
         const filtered = prev.filter((c) => c.id !== safeId);
-        return [savedLocal, ...filtered].sort((a, b) =>
-          a.publishDate < b.publishDate ? 1 : a.publishDate > b.publishDate ? -1 : 0,
-        );
+        return [savedLocal, ...filtered].sort(compareByTitleAlpha);
       });
 
       void fetchContent(true).catch(() => undefined);
@@ -1203,14 +1211,35 @@ function RighteousLivingApp() {
   );
 
   const visibleItems = useMemo(() => {
-    const libraryOnly = liveVisibleItems.filter(
-      (i) => i.category !== 'prayer' && i.category !== 'resource',
-    );
+    const libraryOnly = liveVisibleItems
+      .filter((i) => i.category !== 'prayer' && i.category !== 'resource')
+      .sort(compareByTitleAlpha);
     if (libraryOnly.length > 0) return libraryOnly;
     return offlineRecords
       .map((r) => r.item)
-      .filter((i) => !i.isBuiltInOffline && i.category !== 'prayer' && i.category !== 'resource');
+      .filter((i) => !i.isBuiltInOffline && i.category !== 'prayer' && i.category !== 'resource')
+      .sort(compareByTitleAlpha);
   }, [liveVisibleItems, offlineRecords]);
+
+  // Global search across ALL uploaded content (including prayer songs, videos, audios, resources & transcripts)
+  const globalSearchResults = useMemo(() => {
+    const q = globalSearchQuery.trim().toLowerCase();
+    const pool = [...liveVisibleItems].sort(compareByTitleAlpha);
+    if (!q) return pool;
+    return pool.filter((item) => {
+      const catLabel = CATEGORY_MAP[normalizeContentCategory(item.category)]?.label || '';
+      const cuesText = Array.isArray(item.cues)
+        ? item.cues.map((c) => `${c.label || ''} ${c.text || ''}`).join(' ')
+        : '';
+      const hay = `${item.title} ${item.subtitle || ''} ${item.summary || ''} ${item.speaker || ''} ${item.scriptureRef || ''} ${catLabel} ${item.category} ${item.mediaType} ${item.fileName || ''} ${cuesText}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [liveVisibleItems, globalSearchQuery]);
+
+  const sortedOfflineRecords = useMemo(
+    () => [...offlineRecords].sort((a, b) => compareByTitleAlpha(a.item, b.item)),
+    [offlineRecords],
+  );
 
   // Only owner-selected Devotion, Bible Reading/Stories, and Song items appear on Today's page
   const todayChannelItems = useMemo(
@@ -1372,8 +1401,17 @@ function RighteousLivingApp() {
           </nav>
 
           {/* Zone 3: Primary actions */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton appName={displayAppName} compact />
+            <button
+              type="button"
+              onClick={() => setGlobalSearchOpen(true)}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-all shrink-0"
+              aria-label="Search all uploads"
+              title="Search everything uploaded in the app"
+            >
+              <Search className="h-4 w-4" />
+            </button>
             <button
               onClick={openBroadcastsDrawer}
               className="relative inline-flex h-9 w-9 items-center justify-center rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-all shrink-0"
@@ -1973,9 +2011,9 @@ function RighteousLivingApp() {
                 </div>
               </div>
 
-              {offlineRecords.length > 0 ? (
+              {sortedOfflineRecords.length > 0 ? (
                 <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-                  {offlineRecords.map((rec) => {
+                  {sortedOfflineRecords.map((rec) => {
                     const cat = CATEGORY_MAP[normalizeContentCategory(rec.item.category)];
                     return (
                       <div key={rec.item.id} className="flex items-center gap-2.5 px-3 py-2.5">
@@ -2214,6 +2252,118 @@ function RighteousLivingApp() {
                 onBack={() => setOpenPartnerHub(null)}
               />
             </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Global Search Overlay — searches everything uploaded across the app (sorted A–Z) */}
+      <AnimatePresence>
+        {globalSearchOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.14 }}
+            onClick={() => setGlobalSearchOpen(false)}
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-start justify-center px-3 sm:px-6 pt-14 sm:pt-20 pb-6"
+          >
+            <motion.div
+              initial={{ opacity: 0, y: -12, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.98 }}
+              transition={{ duration: 0.16 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl max-h-[78vh] flex flex-col rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+            >
+              <div className="flex items-center gap-2.5 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+                <Search className="h-4 w-4 text-[var(--accent)] shrink-0" />
+                <input
+                  autoFocus
+                  type="search"
+                  value={globalSearchQuery}
+                  onChange={(e) => setGlobalSearchQuery(e.target.value)}
+                  placeholder="Search all uploaded songs, videos, sermons, devotionals & transcripts…"
+                  className="flex-1 bg-transparent text-sm text-[#1f1f1f] dark:text-white placeholder:text-slate-400 focus:outline-none"
+                />
+                {globalSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setGlobalSearchQuery('')}
+                    className="text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-white px-2 py-1 rounded-lg"
+                  >
+                    Clear
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setGlobalSearchOpen(false)}
+                  aria-label="Close search"
+                  className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="px-4 py-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between shrink-0">
+                <span>
+                  {globalSearchQuery.trim()
+                    ? `${globalSearchResults.length} matching ${globalSearchResults.length === 1 ? 'upload' : 'uploads'}`
+                    : `All ${globalSearchResults.length} uploads (sorted A–Z)`}
+                </span>
+                <span>A → Z</span>
+              </div>
+
+              <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {globalSearchResults.length > 0 ? (
+                  globalSearchResults.map((item) => {
+                    const normCat = normalizeContentCategory(item.category);
+                    const cat = CATEGORY_MAP[normCat];
+                    const Icon = getCategoryIcon(normCat);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setGlobalSearchOpen(false);
+                          openSession(item);
+                        }}
+                        className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-white/[0.04] transition-colors"
+                      >
+                        <SafeImage
+                          src={item.coverImageUrl || cat.defaultCover}
+                          alt={item.title}
+                          category={normCat}
+                          className="h-7 w-7 rounded-md object-cover shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <h3 className="text-xs sm:text-sm font-semibold truncate leading-tight">
+                            {item.title}
+                          </h3>
+                          <p className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            <Icon className="h-3 w-3 text-[var(--accent)] shrink-0" />
+                            <span>{cat.shortLabel}</span>
+                            {item.mediaType && item.mediaType !== 'none' && (
+                              <span>· {item.mediaType}</span>
+                            )}
+                            {item.speaker && <span>· {item.speaker}</span>}
+                            {item.durationSec > 0 && <span>· {formatTime(item.durationSec)}</span>}
+                          </p>
+                        </div>
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]">
+                          <Play className="h-3 w-3 fill-current ml-0.5" />
+                        </span>
+                      </button>
+                    );
+                  })
+                ) : (
+                  <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                    {globalSearchQuery.trim()
+                      ? `No uploads match “${globalSearchQuery.trim()}”.`
+                      : 'No uploads yet.'}
+                  </div>
+                )}
+              </div>
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>

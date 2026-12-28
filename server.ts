@@ -928,11 +928,45 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
         ? inferMimeFromFilenameOrUrl(fileName || finalUrl)
         : ct.split(';')[0]?.trim() || '';
       const mediaType = inferMediaTypeFromMimeOrName(mimeType, fileName || finalUrl);
+      if (isDrive && r.ok && !ct.includes('text/html')) {
+        const gid = extractDriveIdForCache(rawUrl) || extractDriveIdForCache(finalUrl);
+        if (gid) setCachedDriveUrl(gid, finalUrl, []);
+      }
       res.json({ mediaType, mimeType, fileName, sizeBytes });
     } catch {
       res.json({ mediaType: null, mimeType: '', fileName: '', sizeBytes: 0 });
     }
   });
+
+  // In-memory 10-minute cache for confirmed Google Drive download URLs + cookies so
+  // Range seeks, replays, and repeat opens skip the redirect & virus-scan round-trip.
+  const driveResolvedCache = new Map<string, { resolvedUrl: string; cookies: string[]; expiresAt: number }>();
+  const DRIVE_CACHE_TTL_MS = 10 * 60 * 1000;
+  function extractDriveIdForCache(u: string): string {
+    const m =
+      u.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/) ||
+      u.match(/\/d\/([a-zA-Z0-9_-]{10,})/) ||
+      u.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+    return m?.[1] || '';
+  }
+  function setCachedDriveUrl(id: string, resolvedUrl: string, cookies: string[]) {
+    if (!id || !/^https?:\/\//i.test(resolvedUrl)) return;
+    if (driveResolvedCache.size >= 80) {
+      const oldestKey = driveResolvedCache.keys().next().value;
+      if (oldestKey) driveResolvedCache.delete(oldestKey);
+    }
+    driveResolvedCache.set(id, { resolvedUrl, cookies: [...cookies], expiresAt: Date.now() + DRIVE_CACHE_TTL_MS });
+  }
+  function getCachedDriveUrl(id: string): { resolvedUrl: string; cookies: string[] } | null {
+    if (!id) return null;
+    const hit = driveResolvedCache.get(id);
+    if (!hit) return null;
+    if (Date.now() > hit.expiresAt) {
+      driveResolvedCache.delete(id);
+      return null;
+    }
+    return hit;
+  }
 
   // Stream public media/files cleanly with CORS, Range seeking & highest-quality default selection
   app.get('/api/media-proxy', async (req: Request, res: Response) => {
@@ -1014,12 +1048,43 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
         }
       }
 
-      let first = await fetchFollowing(current, true);
-      if (first.r.status === 416 && rangeHeader) {
-        first = await fetchFollowing(current, false);
+      const driveCacheId =
+        /drive\.google\.com|drive\.usercontent\.google\.com/i.test(rawUrl)
+          ? extractDriveIdForCache(rawUrl)
+          : '';
+      const cachedDrive = driveCacheId ? getCachedDriveUrl(driveCacheId) : null;
+      let usedDriveCache = false;
+      if (cachedDrive) {
+        for (const c of cachedDrive.cookies) {
+          if (!cookieJar.includes(c)) cookieJar.push(c);
+        }
+        try {
+          let hit = await fetchFollowing(cachedDrive.resolvedUrl, true);
+          if (hit.r.status === 416 && rangeHeader) {
+            hit = await fetchFollowing(cachedDrive.resolvedUrl, false);
+          }
+          const hitCt = (hit.r.headers.get('content-type') || '').toLowerCase();
+          if (hit.r.ok && !hitCt.includes('text/html')) {
+            resp = hit.r;
+            current = hit.finalUrl;
+            usedDriveCache = true;
+          } else {
+            if (hit.r.body) void hit.r.body.cancel().catch(() => {});
+            driveResolvedCache.delete(driveCacheId);
+          }
+        } catch {
+          driveResolvedCache.delete(driveCacheId);
+        }
       }
-      resp = first.r;
-      current = first.finalUrl;
+
+      if (!usedDriveCache) {
+        let first = await fetchFollowing(current, true);
+        if (first.r.status === 416 && rangeHeader) {
+          first = await fetchFollowing(current, false);
+        }
+        resp = first.r;
+        current = first.finalUrl;
+      }
 
       if (!resp || !resp.ok) {
         res.status(resp?.status || 502).send('Could not fetch requested file.');
@@ -1139,6 +1204,9 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
           if ((resp.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
             res.status(415).json({ error: 'Google Drive returned a webpage instead of a direct media stream. Ensure the file is shared as "Anyone with the link".' });
             return;
+          }
+          if (driveCacheId && resp.ok) {
+            setCachedDriveUrl(driveCacheId, current, cookieJar);
           }
         } else {
           // Generic HTTPS webpage: attempt to extract og:video / og:audio / twitter:player:stream / JSON-LD contentUrl / <video> / <audio> / <source> / radio streams

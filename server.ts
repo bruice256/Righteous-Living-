@@ -792,6 +792,7 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
 
   // Stream public media/files cleanly with CORS, Range seeking & highest-quality default selection
   app.get('/api/media-proxy', async (req: Request, res: Response) => {
+    applyCorsHeaders(res);
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     const requestedQuality = typeof req.query.quality === 'string' ? req.query.quality.trim().toLowerCase() : 'max';
     const mediaHint = typeof req.query.hint === 'string' ? req.query.hint.trim().toLowerCase() : '';

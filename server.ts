@@ -633,8 +633,22 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
     return { videos, audioUrl };
   };
 
+  // Shared CORS helper so downloaded Android APKs (https://localhost) can seek & stream cross-origin without preflight errors
+  const applyCorsHeaders = (res: Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type, Accept');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length, Content-Type');
+  };
+
+  app.options(['/api/media-proxy', '/api/media-qualities', '/api/resolve-embed'], (_req: Request, res: Response) => {
+    applyCorsHeaders(res);
+    res.status(204).end();
+  });
+
   // Return available video quality options (highest quality first) for multi-resolution sources (e.g. Internet Archive)
   app.get('/api/media-qualities', async (req: Request, res: Response) => {
+    applyCorsHeaders(res);
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!rawUrl) {
       res.status(400).json({ error: 'Missing url parameter.', options: [] });
@@ -645,53 +659,54 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
       const itemMatch = rawUrl.match(/^https?:\/\/(?:www\.)?archive\.org\/details\/([^/?#]+)/i);
       if (itemMatch?.[1]) {
         const { videos } = await resolveArchiveMediaOptions(itemMatch[1]);
-        res.setHeader('Access-Control-Allow-Origin', '*');
         res.json({ options: videos });
         return;
       }
-      res.setHeader('Access-Control-Allow-Origin', '*');
       res.json({ options: [] });
     } catch {
-      res.setHeader('Access-Control-Allow-Origin', '*');
       res.json({ options: [] });
     }
   });
 
-  // Resolve official embed URLs for SoundCloud (incl. on.soundcloud.com short links) so embeds never refuse to load
+  // Resolve official embed URLs for SoundCloud AND any public webpage exposing oEmbed, twitter:player, og:video, or an embeddable player iframe
   app.get('/api/resolve-embed', async (req: Request, res: Response) => {
+    applyCorsHeaders(res);
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!rawUrl) {
       res.status(400).json({ error: 'Missing url parameter.', embedUrl: '' });
       return;
     }
-    res.setHeader('Access-Control-Allow-Origin', '*');
     try {
       await assertSafePublicUrl(rawUrl);
       const parsed = new URL(rawUrl);
       const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
-      if (host === 'soundcloud.com' || host === 'on.soundcloud.com' || host === 'm.soundcloud.com') {
-        const target = await (async () => {
-          let current = rawUrl;
-          for (let hop = 0; hop <= 5; hop++) {
-            await assertSafePublicUrl(current);
-            const r = await fetch(current, {
-              method: 'GET',
-              redirect: 'manual',
-              headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-              },
-            });
-            if (r.status >= 300 && r.status < 400) {
-              const loc = r.headers.get('location');
-              if (!loc) break;
-              current = new URL(loc, current).href;
-              continue;
-            }
-            break;
-          }
-          return current;
-        })();
 
+      // Helper: safely follow redirects
+      const resolveFinal = async (start: string): Promise<string> => {
+        let current = start;
+        for (let hop = 0; hop <= 5; hop++) {
+          await assertSafePublicUrl(current);
+          const r = await fetch(current, {
+            method: 'GET',
+            redirect: 'manual',
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            },
+          });
+          if (r.status >= 300 && r.status < 400) {
+            const loc = r.headers.get('location');
+            if (!loc) break;
+            current = new URL(loc, current).href;
+            continue;
+          }
+          break;
+        }
+        return current;
+      };
+
+      // 1. SoundCloud (incl. on.soundcloud.com short links) via official oEmbed
+      if (host === 'soundcloud.com' || host === 'on.soundcloud.com' || host === 'm.soundcloud.com') {
+        const target = await resolveFinal(rawUrl);
         const oembedUrl = `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(target)}`;
         const oeResp = await fetch(oembedUrl, {
           headers: { 'User-Agent': 'Mozilla/5.0 Chrome/126.0.0.0' },
@@ -700,12 +715,75 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
           const data = (await oeResp.json()) as { html?: string };
           const srcMatch = data.html?.match(/src=["']([^"']+)["']/i);
           if (srcMatch?.[1]) {
-            const cleanSrc = srcMatch[1].replace(/&amp;/g, '&');
-            res.json({ embedUrl: cleanSrc, provider: 'SoundCloud' });
+            res.json({ embedUrl: srcMatch[1].replace(/&amp;/g, '&'), provider: 'SoundCloud' });
             return;
           }
         }
       }
+
+      // 2. Universal webpage embed discovery (oEmbed <link>, twitter:player, og:video, embeddable <iframe>)
+      const finalUrl = await resolveFinal(rawUrl);
+      await assertSafePublicUrl(finalUrl);
+      const pageResp = await fetch(finalUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,*/*',
+        },
+      });
+      if (pageResp.ok && (pageResp.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
+        const html = await pageResp.text();
+
+        // 2a. <link rel="alternate" type="application/json+oembed" href="...">
+        const oeLinkMatch =
+          html.match(/<link[^>]+type=["']application\/json\+oembed["'][^>]+href=["']([^"']+)["']/i) ||
+          html.match(/<link[^>]+href=["']([^"']+)["'][^>]+type=["']application\/json\+oembed["']/i);
+        if (oeLinkMatch?.[1]) {
+          try {
+            const oeEndpoint = new URL(oeLinkMatch[1].replace(/&amp;/g, '&'), finalUrl).href;
+            await assertSafePublicUrl(oeEndpoint);
+            const oeResp = await fetch(oeEndpoint, { headers: { 'User-Agent': 'Mozilla/5.0 Chrome/126.0.0.0' } });
+            if (oeResp.ok) {
+              const oeData = (await oeResp.json()) as { html?: string; provider_name?: string };
+              const iframeSrc = oeData.html?.match(/src=["']([^"']+)["']/i)?.[1];
+              if (iframeSrc && /^https?:\/\//i.test(iframeSrc)) {
+                res.json({ embedUrl: iframeSrc.replace(/&amp;/g, '&'), provider: oeData.provider_name || host });
+                return;
+              }
+            }
+          } catch {
+            // Continue to meta/iframe checks
+          }
+        }
+
+        // 2b. twitter:player or og:video:url (only when pointing to an HTTPS embed URL)
+        const metaPlayer =
+          html.match(/<meta[^>]+name=["']twitter:player["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+          html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:player["']/i)?.[1];
+        if (metaPlayer) {
+          const abs = new URL(metaPlayer.replace(/&amp;/g, '&'), finalUrl).href;
+          if (/^https?:\/\//i.test(abs)) {
+            res.json({ embedUrl: abs, provider: host });
+            return;
+          }
+        }
+
+        // 2c. First legitimate media <iframe> (skip trackers/ads/captchas)
+        const skipIframeRe = /googletagmanager|doubleclick|googlesyndication|facebook\.com\/tr|recaptcha|hcaptcha|analytics|ads\.|adservice|cookie|consent|ns\.html|about:blank/i;
+        for (const m of html.matchAll(/<iframe[^>]+src=["']([^"']+)["']/gi)) {
+          const rawSrc = m[1]?.replace(/&amp;/g, '&').trim();
+          if (!rawSrc || skipIframeRe.test(rawSrc)) continue;
+          try {
+            const abs = new URL(rawSrc, finalUrl).href;
+            if (/^https:\/\//i.test(abs)) {
+              res.json({ embedUrl: abs, provider: host });
+              return;
+            }
+          } catch {
+            // skip invalid URL
+          }
+        }
+      }
+
       res.json({ embedUrl: '', provider: '' });
     } catch {
       res.json({ embedUrl: '', provider: '' });
@@ -791,7 +869,10 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
         }
       }
 
-      const first = await fetchFollowing(current, true);
+      let first = await fetchFollowing(current, true);
+      if (first.r.status === 416 && rangeHeader) {
+        first = await fetchFollowing(current, false);
+      }
       resp = first.r;
       current = first.finalUrl;
 
@@ -912,6 +993,8 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
           pushMatches(/<video[^>]+src=["']([^"']+)["']/gi);
           pushMatches(/<audio[^>]+src=["']([^"']+)["']/gi);
           pushMatches(/<source[^>]+src=["']([^"']+\.(?:mp4|m4v|webm|mov|mp3|m4a|ogg|aac|wav|opus|m3u8)[^"']*)["']/gi);
+          pushMatches(/data-(?:src|video-url|audio-url|stream)=["'](https?:\/\/[^"']+\.(?:mp4|m4v|webm|mov|mp3|m4a|ogg|aac|wav|opus|m3u8)[^"']*)["']/gi);
+          pushMatches(/["'](?:file|mediaUrl|streamUrl|videoUrl|audioUrl)["']\s*:\s*["'](https?:\/\/[^"'\\]+\.(?:mp4|m4v|webm|mp3|m4a|ogg|aac|opus)[^"'\\]*)["']/gi);
           pushMatches(/["'](https?:\/\/[^"'\\]+\.(?:mp4|m4v|webm|mp3|m4a|ogg|aac|opus)(?:\?[^"'\\]*)?)["']/gi);
 
           // Score candidates so 1080p/720p/HD links beat low-res previews by default
@@ -979,7 +1062,7 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
       const finalRange = resp.headers.get('content-range');
       const finalAcceptRanges = resp.headers.get('accept-ranges');
 
-      res.setHeader('Access-Control-Allow-Origin', '*');
+      applyCorsHeaders(res);
       res.setHeader('Content-Type', finalContentType);
       res.setHeader('Accept-Ranges', finalAcceptRanges || 'bytes');
       if (finalLen) res.setHeader('Content-Length', finalLen);

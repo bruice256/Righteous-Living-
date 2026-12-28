@@ -212,6 +212,7 @@ export function SessionPlayerModal({
   }, [isChunkedMedia, item.mediaUrl, item.mimeType]);
 
   const [proxyFallbackToEmbed, setProxyFallbackToEmbed] = useState(false);
+  const [driveProxyFailed, setDriveProxyFailed] = useState(false);
   const [forceProxyStream, setForceProxyStream] = useState(false);
   const [selectedQuality, setSelectedQuality] = useState<VideoQualityChoice>('max');
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
@@ -219,10 +220,22 @@ export function SessionPlayerModal({
   const [qualityOptions, setQualityOptions] = useState<{ id: string; label: string; height: number; sizeBytes: number; url: string }[]>([]);
   const pendingQualityRestoreRef = useRef<{ time: number; shouldPlay: boolean } | null>(null);
 
+  // Detect standalone Capacitor Android APK (https://localhost with no port and no configured backendBaseUrl)
+  const isStandaloneApkNoServer = Boolean(
+    typeof window !== 'undefined' &&
+      !prefs.backendBaseUrl?.trim() &&
+      ((window.location.hostname === 'localhost' && window.location.port === '') ||
+        window.location.protocol === 'capacitor:' ||
+        window.location.protocol === 'file:'),
+  );
+
   // Google Drive & Internet Archive /details/ stream natively through /api/media-proxy with HTTP Range support
+  // If proxy fails (e.g. standalone APK without backend server), Google Drive falls back to direct drive.usercontent.google.com BEFORE iframe preview!
   const isServerExtractedCandidate = Boolean(
     !isChunkedMedia &&
       !offlineBlobUrl &&
+      !isStandaloneApkNoServer &&
+      !driveProxyFailed &&
       linkInfo?.url &&
       /^https?:\/\//i.test(linkInfo.url) &&
       (linkInfo.provider === 'Google Drive' ||
@@ -238,12 +251,14 @@ export function SessionPlayerModal({
       item.mediaType !== 'video' ||
       isChunkedMedia ||
       offlineBlobUrl ||
+      isStandaloneApkNoServer ||
       !linkInfo?.originalUrl ||
       !(linkInfo.provider === 'Internet Archive' && linkInfo.originalUrl.includes('/details/'))
     ) {
       return;
     }
-    void fetch(`/api/media-qualities?url=${encodeURIComponent(linkInfo.originalUrl)}`)
+    const qUrl = resolveMediaUrl(`/api/media-qualities?url=${encodeURIComponent(linkInfo.originalUrl)}`, prefs.backendBaseUrl);
+    void fetch(qUrl)
       .then((r) => (r.ok ? r.json() : { options: [] }))
       .then((data: { options?: { id: string; label: string; height: number; sizeBytes: number; url: string }[] }) => {
         if (!active || !Array.isArray(data.options)) return;
@@ -255,11 +270,12 @@ export function SessionPlayerModal({
     return () => {
       active = false;
     };
-  }, [item.mediaType, isChunkedMedia, offlineBlobUrl, linkInfo?.provider, linkInfo?.originalUrl]);
+  }, [item.mediaType, isChunkedMedia, offlineBlobUrl, isStandaloneApkNoServer, linkInfo?.provider, linkInfo?.originalUrl, prefs.backendBaseUrl]);
 
   const isExternalDirectUrl = Boolean(
     !isChunkedMedia &&
       !offlineBlobUrl &&
+      !isStandaloneApkNoServer &&
       linkInfo?.mode === 'direct' &&
       linkInfo?.url &&
       /^https?:\/\//i.test(linkInfo.url) &&
@@ -274,10 +290,11 @@ export function SessionPlayerModal({
   useEffect(() => {
     let active = true;
     setResolvedEmbedOverride('');
-    if (isChunkedMedia || offlineBlobUrl || linkInfo?.provider !== 'SoundCloud' || !linkInfo?.originalUrl) {
+    if (isChunkedMedia || offlineBlobUrl || isStandaloneApkNoServer || linkInfo?.provider !== 'SoundCloud' || !linkInfo?.originalUrl) {
       return;
     }
-    void fetch(`/api/resolve-embed?url=${encodeURIComponent(linkInfo.originalUrl)}`)
+    const embedApi = resolveMediaUrl(`/api/resolve-embed?url=${encodeURIComponent(linkInfo.originalUrl)}`, prefs.backendBaseUrl);
+    void fetch(embedApi)
       .then((r) => (r.ok ? r.json() : { embedUrl: '' }))
       .then((data: { embedUrl?: string }) => {
         if (active && data.embedUrl) {
@@ -290,7 +307,7 @@ export function SessionPlayerModal({
     return () => {
       active = false;
     };
-  }, [isChunkedMedia, offlineBlobUrl, linkInfo?.provider, linkInfo?.originalUrl]);
+  }, [isChunkedMedia, offlineBlobUrl, isStandaloneApkNoServer, linkInfo?.provider, linkInfo?.originalUrl, prefs.backendBaseUrl]);
 
   const resolvedMediaUrl = useMemo(() => {
     if (isChunkedMedia) return chunkBlobUrl;
@@ -298,7 +315,7 @@ export function SessionPlayerModal({
     if (shouldUseMediaProxy && linkInfo?.url) {
       const qParam = item.mediaType === 'video' && selectedQuality !== 'max' ? `&quality=${encodeURIComponent(selectedQuality)}` : '&quality=max';
       const hintParam = `&hint=${encodeURIComponent(item.mediaType)}`;
-      return `/api/media-proxy?url=${encodeURIComponent(linkInfo.url)}${qParam}${hintParam}`;
+      return resolveMediaUrl(`/api/media-proxy?url=${encodeURIComponent(linkInfo.url)}${qParam}${hintParam}`, prefs.backendBaseUrl);
     }
     return linkInfo?.url || resolveMediaUrl(item.mediaUrl, prefs.backendBaseUrl);
   }, [isChunkedMedia, chunkBlobUrl, offlineBlobUrl, shouldUseMediaProxy, linkInfo, item.mediaType, item.mediaUrl, prefs.backendBaseUrl, selectedQuality]);
@@ -322,7 +339,7 @@ export function SessionPlayerModal({
       !offlineBlobUrl &&
       !isServerExtractedCandidate &&
       (proxyFallbackToEmbed || linkInfo?.mode === 'embed') &&
-      linkInfo?.embedUrl,
+      activeEmbedUrl,
   );
   const isBrowserOnlyLink = Boolean(!isChunkedMedia && !offlineBlobUrl && (linkInfo?.mode === 'mega' || linkInfo?.mode === 'browser'));
 
@@ -331,10 +348,10 @@ export function SessionPlayerModal({
       ? chunkBlobUrl
       : offlineBlobUrl
         ? true
-        : !isEmbedMode && !isBrowserOnlyLink && resolvedMediaUrl && (isValidSafeHref(resolvedMediaUrl) || resolvedMediaUrl.startsWith('/api/media-proxy')),
+        : !isEmbedMode && !isBrowserOnlyLink && resolvedMediaUrl && (isValidSafeHref(resolvedMediaUrl) || resolvedMediaUrl.includes('/api/media-proxy')),
   );
   const isVideo = item.mediaType === 'video' && hasRealMedia;
-  const isVideoEmbed = item.mediaType === 'video' && isEmbedMode && Boolean(linkInfo?.embedUrl);
+  const isVideoEmbed = item.mediaType === 'video' && isEmbedMode && Boolean(activeEmbedUrl);
   const isGoogleDriveProxyCandidate = isServerExtractedCandidate;
   const isAudio = item.mediaType === 'audio' && hasRealMedia;
   const isDocument = item.mediaType === 'document';
@@ -415,6 +432,7 @@ export function SessionPlayerModal({
     setIsPlaying(false);
     setMediaError('');
     setProxyFallbackToEmbed(false);
+    setDriveProxyFailed(false);
     setForceProxyStream(false);
     setSelectedQuality('max');
     setQualityMenuOpen(false);
@@ -955,6 +973,18 @@ export function SessionPlayerModal({
           onLoadedMetadata={handleMediaTimeUpdate}
           onEnded={handleMediaEnded}
           onError={() => {
+            if (linkInfo?.provider === 'Google Drive' && !isChunkedMedia && !offlineBlobUrl) {
+              if (!driveProxyFailed && !isStandaloneApkNoServer) {
+                setDriveProxyFailed(true);
+                setMediaError('');
+                return;
+              }
+              if (linkInfo.embedUrl && !proxyFallbackToEmbed) {
+                setProxyFallbackToEmbed(true);
+                setMediaError('');
+                return;
+              }
+            }
             if (isGoogleDriveProxyCandidate && linkInfo?.embedUrl) {
               setProxyFallbackToEmbed(true);
               setMediaError('');
@@ -963,6 +993,22 @@ export function SessionPlayerModal({
             if (!forceProxyStream && isExternalDirectUrl) {
               setForceProxyStream(true);
               setMediaError('');
+              return;
+            }
+            if (linkInfo?.originalUrl && /^https?:\/\//i.test(linkInfo.originalUrl) && !proxyFallbackToEmbed && !isStandaloneApkNoServer) {
+              const api = resolveMediaUrl(`/api/resolve-embed?url=${encodeURIComponent(linkInfo.originalUrl)}`, prefs.backendBaseUrl);
+              void fetch(api)
+                .then((r) => (r.ok ? r.json() : { embedUrl: '' }))
+                .then((data: { embedUrl?: string }) => {
+                  if (data.embedUrl) {
+                    setResolvedEmbedOverride(data.embedUrl);
+                    setProxyFallbackToEmbed(true);
+                    setMediaError('');
+                  } else {
+                    setMediaError('This link blocked direct audio streaming. Use Open Source Link below or choose a direct MP3/Google Drive/Archive.org link.');
+                  }
+                })
+                .catch(() => setMediaError('Audio file could not be loaded.'));
               return;
             }
             setMediaError('Audio file could not be loaded.');
@@ -1025,6 +1071,18 @@ export function SessionPlayerModal({
             onLoadedMetadata={handleMediaTimeUpdate}
             onEnded={handleMediaEnded}
             onError={() => {
+              if (linkInfo?.provider === 'Google Drive' && !isChunkedMedia && !offlineBlobUrl) {
+                if (!driveProxyFailed && !isStandaloneApkNoServer) {
+                  setDriveProxyFailed(true);
+                  setMediaError('');
+                  return;
+                }
+                if (linkInfo.embedUrl && !proxyFallbackToEmbed) {
+                  setProxyFallbackToEmbed(true);
+                  setMediaError('');
+                  return;
+                }
+              }
               if (isGoogleDriveProxyCandidate && linkInfo?.embedUrl) {
                 setProxyFallbackToEmbed(true);
                 setMediaError('');
@@ -1033,6 +1091,22 @@ export function SessionPlayerModal({
               if (!forceProxyStream && isExternalDirectUrl) {
                 setForceProxyStream(true);
                 setMediaError('');
+                return;
+              }
+              if (linkInfo?.originalUrl && /^https?:\/\//i.test(linkInfo.originalUrl) && !proxyFallbackToEmbed && !isStandaloneApkNoServer) {
+                const api = resolveMediaUrl(`/api/resolve-embed?url=${encodeURIComponent(linkInfo.originalUrl)}`, prefs.backendBaseUrl);
+                void fetch(api)
+                  .then((r) => (r.ok ? r.json() : { embedUrl: '' }))
+                  .then((data: { embedUrl?: string }) => {
+                    if (data.embedUrl) {
+                      setResolvedEmbedOverride(data.embedUrl);
+                      setProxyFallbackToEmbed(true);
+                      setMediaError('');
+                    } else {
+                      setMediaError('This link blocked direct video streaming. Use Open Source Link below or choose a direct MP4/Google Drive/YouTube/Archive.org link.');
+                    }
+                  })
+                  .catch(() => setMediaError('Video file could not be loaded.'));
                 return;
               }
               setMediaError('Video file could not be loaded.');
@@ -1123,7 +1197,7 @@ export function SessionPlayerModal({
                 {/* Top tiny status row */}
                 <div className="flex items-center justify-between gap-2 text-white/90">
                   <span className="text-[11px] font-medium truncate drop-shadow">
-                    {isGoogleDriveProxyCandidate ? 'Direct Stream' : item.title}
+                    {isGoogleDriveProxyCandidate || (linkInfo?.provider === 'Google Drive' && !isEmbedMode) ? 'Direct Stream' : item.title}
                   </span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {cues.length > 0 && (
@@ -2035,7 +2109,20 @@ export function SessionPlayerModal({
                     </AnimatePresence>
 
                     {mediaError && (
-                      <p className="mt-3 text-xs text-red-600 dark:text-red-400">{mediaError}</p>
+                      <div className="mt-3 rounded-2xl bg-red-50/80 dark:bg-red-950/30 border border-red-200/70 dark:border-red-900/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs text-red-700 dark:text-red-300 flex-1 min-w-0">{mediaError}</p>
+                        {linkInfo?.originalUrl && isValidSafeHref(linkInfo.originalUrl) && (
+                          <a
+                            href={linkInfo.originalUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-fg)] shrink-0"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            Open Source Link
+                          </a>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>

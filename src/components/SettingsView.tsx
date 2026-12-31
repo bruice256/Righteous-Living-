@@ -856,23 +856,30 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Optional Backend Media Server URL for standalone Android APK */}
-      <section className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-3">
-        <div className="flex items-center gap-2.5">
-          <Server className="h-5 w-5 text-[var(--accent)]" />
-          <h2 className="font-display text-base font-semibold">Remote Media Server (Optional)</h2>
-        </div>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Leave empty when using the web app. If running inside the standalone Android APK, you can optionally paste your deployed backend URL so uploaded MP3/MP4/PDF files stream directly from it.
-        </p>
-        <input
-          type="url"
-          value={prefs.backendBaseUrl || ''}
-          onChange={(e) => onUpdatePrefs({ backendBaseUrl: e.target.value.trim() })}
-          placeholder="https://your-live-server.run.app"
-          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3.5 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
-        />
-      </section>
+      {/* Owner-only Backend Media Server URL for standalone Android APK */}
+      {isOwner && (
+        <section className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <Server className="h-5 w-5 text-[var(--accent)]" />
+              <h2 className="font-display text-base font-semibold">Remote Media Server (Owner Only)</h2>
+            </div>
+            <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+              Admin Locked
+            </span>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Hidden from regular users so it cannot be accidentally removed. Leave empty when using the web app. If running inside the standalone Android APK, enter your deployed backend URL so uploaded MP3/MP4/PDF files stream directly from it.
+          </p>
+          <input
+            type="url"
+            value={prefs.backendBaseUrl || ''}
+            onChange={(e) => onUpdatePrefs({ backendBaseUrl: e.target.value.trim() })}
+            placeholder="https://your-live-server.run.app"
+            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3.5 py-2.5 text-sm focus:border-[var(--accent)] focus:outline-none"
+          />
+        </section>
+      )}
 
       {/* Offline Storage Management */}
       <section className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">

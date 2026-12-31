@@ -13,6 +13,7 @@ interface BroadcastsModalProps {
   open: boolean;
   onClose: () => void;
   broadcasts: BroadcastMessage[];
+  errorMsg?: string;
   lastReadMs: number;
   isOwner: boolean;
   onOpenComposer?: () => void;
@@ -52,6 +53,7 @@ export function BroadcastsModal({
   open,
   onClose,
   broadcasts,
+  errorMsg,
   lastReadMs,
   isOwner,
   onOpenComposer,
@@ -130,7 +132,11 @@ export function BroadcastsModal({
 
             {/* Message Feed */}
             <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-3.5">
-              {broadcasts.length === 0 ? (
+              {errorMsg && broadcasts.length === 0 ? (
+                <div className="rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 px-4 py-3 text-xs text-red-700 dark:text-red-300 break-words">
+                  Could not load updates right now: {errorMsg}
+                </div>
+              ) : broadcasts.length === 0 ? (
                 <div className="py-12 text-center space-y-3">
                   <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-500">
                     <Bell className="h-6 w-6" />

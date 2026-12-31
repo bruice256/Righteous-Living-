@@ -408,7 +408,7 @@ service cloud.firestore {
     // ---------- Developer Broadcasts & App Updates ----------
     match /broadcasts/{broadcastId} {
       allow get: if isValidId(broadcastId);
-      allow list: if existing().title is string;
+      allow list: if true;
 
       allow create: if isOwner()
         && isValidId(broadcastId)
@@ -572,7 +572,7 @@ service cloud.firestore {
     match /chatProfiles/{userId} {
       // Strictly non-PII display profiles (no email, phone, or address allowed by isValidChatProfile)
       allow get: if isSignedIn() && isValidId(userId);
-      allow list: if isSignedIn() && existing().displayName is string;
+      allow list: if isSignedIn();
 
       allow create: if isVerifiedUser()
         && isValidId(userId)

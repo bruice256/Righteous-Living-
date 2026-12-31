@@ -820,17 +820,51 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
     if (/\.(ogg|opus)(\?|$|#)/.test(lower) || lower.endsWith('.ogg') || lower.endsWith('.opus')) return 'audio/ogg';
     if (/\.(wav)(\?|$|#)/.test(lower) || lower.endsWith('.wav')) return 'audio/wav';
     if (/\.(flac)(\?|$|#)/.test(lower) || lower.endsWith('.flac')) return 'audio/flac';
+    if (/\.(jpe?g)(\?|$|#)/.test(lower) || lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (/\.(png)(\?|$|#)/.test(lower) || lower.endsWith('.png')) return 'image/png';
+    if (/\.(webp)(\?|$|#)/.test(lower) || lower.endsWith('.webp')) return 'image/webp';
+    if (/\.(gif)(\?|$|#)/.test(lower) || lower.endsWith('.gif')) return 'image/gif';
+    if (/\.(bmp)(\?|$|#)/.test(lower) || lower.endsWith('.bmp')) return 'image/bmp';
+    if (/\.(avif)(\?|$|#)/.test(lower) || lower.endsWith('.avif')) return 'image/avif';
+    if (/\.(svg)(\?|$|#)/.test(lower) || lower.endsWith('.svg')) return 'image/svg+xml';
     if (/\.(pdf)(\?|$|#)/.test(lower) || lower.endsWith('.pdf')) return 'application/pdf';
+    if (/\.(docx)(\?|$|#)/.test(lower) || lower.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    if (/\.(doc)(\?|$|#)/.test(lower) || lower.endsWith('.doc')) return 'application/msword';
+    if (/\.(xlsx)(\?|$|#)/.test(lower) || lower.endsWith('.xlsx')) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    if (/\.(xls)(\?|$|#)/.test(lower) || lower.endsWith('.xls')) return 'application/vnd.ms-excel';
+    if (/\.(pptx)(\?|$|#)/.test(lower) || lower.endsWith('.pptx')) return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    if (/\.(ppt)(\?|$|#)/.test(lower) || lower.endsWith('.ppt')) return 'application/vnd.ms-powerpoint';
+    if (/\.(csv)(\?|$|#)/.test(lower) || lower.endsWith('.csv')) return 'text/csv';
+    if (/\.(txt)(\?|$|#)/.test(lower) || lower.endsWith('.txt')) return 'text/plain';
+    if (/\.(epub)(\?|$|#)/.test(lower) || lower.endsWith('.epub')) return 'application/epub+zip';
     if (fallbackHint === 'audio') return 'audio/mpeg';
-    return 'video/mp4';
+    if (fallbackHint === 'image') return 'image/jpeg';
+    if (fallbackHint === 'document') return 'application/pdf';
+    return 'application/octet-stream';
   }
 
-  function inferMediaTypeFromMimeOrName(mime: string, fileName: string): 'video' | 'audio' | 'document' | null {
+  function inferMediaTypeFromMimeOrName(mime: string, fileName: string): 'image' | 'video' | 'audio' | 'document' | null {
     const m = mime.toLowerCase();
     const f = fileName.toLowerCase();
-    if (m.startsWith('video/') || /\.(mp4|m4v|webm|mov|mkv|3gp|ogv|avi)$/.test(f)) return 'video';
-    if (m.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|aac|flac|opus)$/.test(f)) return 'audio';
-    if (m === 'application/pdf' || /\.(pdf|epub|txt|doc|docx)$/.test(f)) return 'document';
+    if (m.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|avif|svg)$/.test(f)) return 'image';
+    if (m.startsWith('video/') || /\.(mp4|m4v|webm|mov|mkv|3gp|ogv|avi|m3u8)$/.test(f)) return 'video';
+    if (m.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|aac|flac|opus|weba)$/.test(f)) return 'audio';
+    if (
+      m === 'application/pdf' ||
+      m.includes('wordprocessingml') ||
+      m.includes('spreadsheetml') ||
+      m.includes('presentationml') ||
+      m === 'application/msword' ||
+      m === 'application/vnd.ms-excel' ||
+      m === 'application/vnd.ms-powerpoint' ||
+      m === 'text/plain' ||
+      m === 'text/csv' ||
+      m === 'application/rtf' ||
+      m === 'application/epub+zip' ||
+      /\.(pdf|epub|txt|doc|docx|xls|xlsx|ppt|pptx|csv|rtf|odt|ods|odp|zip|rar|7z|apk)$/.test(f)
+    ) {
+      return 'document';
+    }
     return null;
   }
 
@@ -1283,7 +1317,8 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
       // Help Android Chrome play octet-stream videos/audios returned by Google Drive / CDNs using Content-Disposition filename first!
       const dispositionFilename = extractFilenameFromDisposition(resp.headers.get('content-disposition'));
       if (finalContentType.toLowerCase().includes('octet-stream')) {
-        finalContentType = inferMimeFromFilenameOrUrl(dispositionFilename || current, mediaHint);
+        const inferred = inferMimeFromFilenameOrUrl(dispositionFilename || current, mediaHint);
+        finalContentType = inferred === 'application/octet-stream' ? (mediaHint === 'audio' ? 'audio/mpeg' : 'video/mp4') : inferred;
       }
 
       const finalLen = resp.headers.get('content-length');

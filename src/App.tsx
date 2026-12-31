@@ -21,6 +21,8 @@ import {
   setDoc,
   updateDoc,
   where,
+  type DocumentData,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import {
   Play,
@@ -64,6 +66,7 @@ import {
   auth,
   db,
   ensureFreshAuthToken,
+  extractFriendlyErrorMessage,
   friendlyAuthError,
   googleProvider,
   handleFirestoreError,
@@ -253,6 +256,7 @@ function RighteousLivingApp() {
 
   const [toastMsg, setToastMsg] = useState('');
   const [broadcasts, setBroadcasts] = useState<BroadcastMessage[]>([]);
+  const [broadcastsError, setBroadcastsError] = useState('');
   const [broadcastsOpen, setBroadcastsOpen] = useState(false);
   const [studioInitialTab, setStudioInitialTab] = useState<'library' | 'editor' | 'branding' | 'updates' | undefined>(undefined);
   const [pendingChatTarget, setPendingChatTarget] = useState<{ uid: string; displayName: string; token: number } | null>(null);
@@ -337,40 +341,61 @@ function RighteousLivingApp() {
     };
   }, [prefs.reminderEnabled, prefs.reminderTime]);
 
-  // Real-time Developer Broadcasts / Updates feed (readable by all users, bounded to 25)
+  // Real-time Developer Broadcasts / Updates feed (readable by all users, bounded to 50)
   useEffect(() => {
-    const q = query(collection(db, 'broadcasts'), orderBy('createdAt', 'desc'), limit(25));
+    let active = true;
+    let fallbackUnsub: (() => void) | null = null;
+    const applySnapshot = (snap: QuerySnapshot<DocumentData>) => {
+      if (!active) return;
+      setBroadcastsError('');
+      const list: BroadcastMessage[] = snap.docs
+        .map((d) => ({ ...(d.data() as BroadcastMessage), id: d.id }))
+        .sort((a, b) => {
+          if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+          return getBroadcastTimeMs(b) - getBroadcastTimeMs(a);
+        });
+      setBroadcasts(list);
+
+      if (broadcastsInitializedRef.current) {
+        snap.docChanges().forEach((change) => {
+          if (change.type === 'added') {
+            const incoming = { ...(change.doc.data() as BroadcastMessage), id: change.doc.id };
+            showToast(`New update: ${incoming.title}`);
+            void showDailyNotification(
+              `Righteous Living · ${incoming.title}`,
+              incoming.message.slice(0, 140),
+            );
+          }
+        });
+      } else {
+        broadcastsInitializedRef.current = true;
+      }
+    };
+
+    const q = query(collection(db, 'broadcasts'), orderBy('createdAt', 'desc'), limit(50));
     const unsub = onSnapshot(
       q,
-      (snap) => {
-        const list: BroadcastMessage[] = snap.docs
-          .map((d) => ({ ...(d.data() as BroadcastMessage), id: d.id }))
-          .sort((a, b) => {
-            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-            return getBroadcastTimeMs(b) - getBroadcastTimeMs(a);
-          });
-        setBroadcasts(list);
-
-        if (broadcastsInitializedRef.current) {
-          snap.docChanges().forEach((change) => {
-            if (change.type === 'added') {
-              const incoming = { ...(change.doc.data() as BroadcastMessage), id: change.doc.id };
-              showToast(`New update: ${incoming.title}`);
-              void showDailyNotification(
-                `Righteous Living · ${incoming.title}`,
-                incoming.message.slice(0, 140),
-              );
-            }
-          });
-        } else {
-          broadcastsInitializedRef.current = true;
-        }
-      },
+      (snap) => applySnapshot(snap),
       (err) => {
-        console.warn('Broadcasts listener error:', err);
+        console.warn('Broadcasts ordered listener error, retrying unordered:', err);
+        if (!active) return;
+        const fallbackQ = query(collection(db, 'broadcasts'), limit(50));
+        fallbackUnsub = onSnapshot(
+          fallbackQ,
+          (snap2) => applySnapshot(snap2),
+          (err2) => {
+            console.warn('Broadcasts listener error:', err2);
+            if (!active) return;
+            setBroadcastsError(extractFriendlyErrorMessage(err2, 'Could not load broadcasts.'));
+          },
+        );
       },
     );
-    return unsub;
+    return () => {
+      active = false;
+      unsub();
+      if (fallbackUnsub) fallbackUnsub();
+    };
   }, [showToast]);
 
   const unreadBroadcastCount = useMemo(
@@ -445,6 +470,31 @@ function RighteousLivingApp() {
           throw err;
         }
       }
+      const nowMs = Date.now();
+      setBroadcasts((prev) => {
+        const existingIdx = prev.findIndex((b) => b.id === draft.id);
+        const optimistic: BroadcastMessage = {
+          id: draft.id,
+          title: draft.title,
+          message: draft.message,
+          tag: draft.tag,
+          actionUrl: draft.actionUrl || undefined,
+          actionLabel: draft.actionLabel || undefined,
+          pinned: draft.pinned,
+          authorId: existingIdx >= 0 ? prev[existingIdx].authorId : auth.currentUser?.uid || '',
+          authorName: draft.authorName,
+          createdAt: existingIdx >= 0 ? prev[existingIdx].createdAt : new Date(nowMs).toISOString(),
+          updatedAt: new Date(nowMs).toISOString(),
+        };
+        const next = existingIdx >= 0
+          ? prev.map((b) => (b.id === draft.id ? optimistic : b))
+          : [optimistic, ...prev];
+        return [...next].sort((a, b) => {
+          if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+          return getBroadcastTimeMs(b) - getBroadcastTimeMs(a);
+        });
+      });
+      setBroadcastsError('');
       showToast(isNew ? 'Update sent to all users!' : 'Broadcast updated.');
     },
     [showToast],
@@ -464,6 +514,7 @@ function RighteousLivingApp() {
           throw err;
         }
       }
+      setBroadcasts((prev) => prev.filter((b) => b.id !== item.id));
       showToast('Broadcast deleted.');
     },
     [showToast],
@@ -489,6 +540,14 @@ function RighteousLivingApp() {
           throw err;
         }
       }
+      setBroadcasts((prev) =>
+        prev
+          .map((b) => (b.id === item.id ? { ...b, pinned: !item.pinned } : b))
+          .sort((a, b) => {
+            if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+            return getBroadcastTimeMs(b) - getBroadcastTimeMs(a);
+          }),
+      );
     },
     [],
   );
@@ -2060,6 +2119,7 @@ function RighteousLivingApp() {
                 onOpenBibleRef={openBibleRef}
                 initialDirectTarget={pendingChatTarget}
                 onClearInitialDirectTarget={() => setPendingChatTarget(null)}
+                backendBaseUrl={prefs.backendBaseUrl}
               />
             </motion.div>
           )}
@@ -2158,6 +2218,7 @@ function RighteousLivingApp() {
                 onLoadTemplateStarters={handleLoadTemplateStarters}
                 onSaveAppSettings={handleSaveAppSettings}
                 broadcasts={broadcasts}
+                broadcastsError={broadcastsError}
                 initialTab={studioInitialTab}
                 onSaveBroadcast={handleSaveBroadcast}
                 onDeleteBroadcast={handleDeleteBroadcast}
@@ -2448,6 +2509,7 @@ function RighteousLivingApp() {
         open={broadcastsOpen}
         onClose={() => setBroadcastsOpen(false)}
         broadcasts={broadcasts}
+        errorMsg={broadcastsError}
         lastReadMs={lastReadBroadcastMs}
         isOwner={isOwner}
         onOpenComposer={() => {

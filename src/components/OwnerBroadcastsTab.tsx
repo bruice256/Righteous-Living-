@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
 import {
   Check,
@@ -28,6 +28,7 @@ import { getBroadcastTimeMs } from './BroadcastsModal';
 
 interface OwnerBroadcastsTabProps {
   broadcasts: BroadcastMessage[];
+  broadcastsError?: string;
   onSaveBroadcast: (
     draft: {
       id: string;
@@ -60,6 +61,7 @@ function normalizeOptionalLink(raw: string): string {
 
 export function OwnerBroadcastsTab({
   broadcasts,
+  broadcastsError,
   onSaveBroadcast,
   onDeleteBroadcast,
   onTogglePinBroadcast,
@@ -83,6 +85,7 @@ export function OwnerBroadcastsTab({
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [usersError, setUsersError] = useState('');
   const [userSearch, setUserSearch] = useState('');
+  const hasAutoLoadedUsersRef = useRef(false);
 
   const loadAppUsers = useCallback(async () => {
     setLoadingUsers(true);
@@ -101,10 +104,11 @@ export function OwnerBroadcastsTab({
   }, []);
 
   useEffect(() => {
-    if (section === 'users' && appUsers.length === 0 && !loadingUsers) {
+    if (section === 'users' && !hasAutoLoadedUsersRef.current) {
+      hasAutoLoadedUsersRef.current = true;
       void loadAppUsers();
     }
-  }, [section, appUsers.length, loadingUsers, loadAppUsers]);
+  }, [section, loadAppUsers]);
 
   const filteredUsers = useMemo(() => {
     const term = userSearch.trim().toLowerCase();
@@ -305,7 +309,7 @@ export function OwnerBroadcastsTab({
             <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center text-xs text-slate-500">
               {userSearch
                 ? 'No users match your search.'
-                : 'No users listed yet. Verified members automatically appear here as soon as they sign in.'}
+                : 'No users listed yet. Existing members will appear here automatically once they open the updated app while signed in and verified.'}
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden">
@@ -510,6 +514,11 @@ export function OwnerBroadcastsTab({
             <h3 className="font-display text-sm font-semibold text-slate-600 dark:text-slate-300 px-1">
               Published Broadcasts ({broadcasts.length})
             </h3>
+            {broadcastsError && (
+              <div className="rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 px-4 py-2.5 text-xs text-red-700 dark:text-red-300 break-words">
+                Could not load broadcasts: {broadcastsError}
+              </div>
+            )}
             {broadcasts.length === 0 ? (
               <div className="rounded-3xl bg-white dark:bg-[#1a1d24] border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center text-xs text-slate-500">
                 No announcements sent yet. Write your first update above and tap <strong>Send to All Users</strong>.

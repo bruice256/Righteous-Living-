@@ -87,6 +87,7 @@ interface OwnerStudioViewProps {
   onLoadTemplateStarters: () => Promise<void>;
   onSaveAppSettings: (settings: Omit<AppSettings, 'updatedAt' | 'updatedBy'>) => Promise<void>;
   broadcasts?: BroadcastMessage[];
+  broadcastsError?: string;
   initialTab?: 'library' | 'editor' | 'branding' | 'updates';
   onSaveBroadcast?: (
     draft: {
@@ -161,6 +162,7 @@ export function OwnerStudioView({
   onLoadTemplateStarters,
   onSaveAppSettings,
   broadcasts = [],
+  broadcastsError,
   initialTab,
   onSaveBroadcast,
   onDeleteBroadcast,
@@ -1579,6 +1581,7 @@ export function OwnerStudioView({
       {studioTab === 'updates' && onSaveBroadcast && onDeleteBroadcast && onTogglePinBroadcast && (
         <OwnerBroadcastsTab
           broadcasts={broadcasts}
+          broadcastsError={broadcastsError}
           onSaveBroadcast={onSaveBroadcast}
           onDeleteBroadcast={onDeleteBroadcast}
           onTogglePinBroadcast={onTogglePinBroadcast}

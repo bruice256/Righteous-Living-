@@ -88,7 +88,9 @@ import {
   classifyUrl,
   extractMediaLinksFromText,
   RichMessageText,
+  stripRenderedUrlsFromText,
 } from '../lib/chatMedia';
+import { ChatFloatingViewer, type ChatFloatingMediaItem } from './ChatFloatingViewer';
 import { AuthPanel } from './AuthPanel';
 import type { BibleRefTarget } from '../lib/bibleRefParser';
 
@@ -102,6 +104,7 @@ interface ChatViewProps {
   onOpenBibleRef?: (target: BibleRefTarget) => void;
   initialDirectTarget?: { uid: string; displayName: string; token: number } | null;
   onClearInitialDirectTarget?: () => void;
+  backendBaseUrl?: string;
 }
 
 type RoomFilter = 'all' | 'unread' | 'direct' | 'group' | 'archived';
@@ -204,6 +207,7 @@ export function ChatView({
   onOpenBibleRef,
   initialDirectTarget,
   onClearInitialDirectTarget,
+  backendBaseUrl,
 }: ChatViewProps) {
   const [rooms, setRooms] = useState<ChatRoom[]>([]);
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
@@ -211,6 +215,8 @@ export function ChatView({
   const [profileCache, setProfileCache] = useState<Record<string, ChatProfile>>({});
   const [directoryUsers, setDirectoryUsers] = useState<ChatProfile[]>([]);
   const [loadingDirectory, setLoadingDirectory] = useState(false);
+  const [directoryError, setDirectoryError] = useState('');
+  const [floatingMedia, setFloatingMedia] = useState<ChatFloatingMediaItem | null>(null);
   const [myProfile, setMyProfile] = useState<ChatProfile | null>(null);
   const [loadingRooms, setLoadingRooms] = useState(true);
   const [chatError, setChatError] = useState('');
@@ -374,6 +380,7 @@ export function ChatView({
   const fetchDirectoryUsers = useCallback(async () => {
     if (!user) return;
     setLoadingDirectory(true);
+    setDirectoryError('');
     try {
       const snap = await getDocs(query(collection(db, 'chatProfiles'), limit(120)));
       const list: ChatProfile[] = [];
@@ -388,6 +395,7 @@ export function ChatView({
       setProfileCache((prev) => ({ ...prev, ...cachePatch }));
     } catch (err) {
       console.warn('Directory fetch note:', err);
+      setDirectoryError(extractFriendlyErrorMessage(err, 'Could not load app members right now.'));
     } finally {
       setLoadingDirectory(false);
     }
@@ -1823,20 +1831,34 @@ export function ChatView({
                                 durationSec={msg.voiceDurationSec}
                                 lightBubble={lightBubble}
                               />
-                            ) : (
-                              <>
-                                <p className={`${fontSizeClass[chatPrefs.fontSize]} whitespace-pre-wrap break-words`}>
-                                  <RichMessageText
-                                    text={msg.text || ''}
-                                    lightBubble={lightBubble}
-                                    onOpenBibleRef={onOpenBibleRef}
-                                  />
-                                </p>
-                                {detectedLinks.map((lnk) => (
-                                  <ChatMediaAttachment key={lnk.href} link={lnk} lightBubble={lightBubble} />
-                                ))}
-                              </>
-                            )}
+                            ) : (() => {
+                              const captionText =
+                                detectedLinks.length > 0
+                                  ? stripRenderedUrlsFromText(msg.text || '', detectedLinks)
+                                  : msg.text || '';
+                              return (
+                                <>
+                                  {captionText && (
+                                    <p className={`${fontSizeClass[chatPrefs.fontSize]} whitespace-pre-wrap break-words`}>
+                                      <RichMessageText
+                                        text={captionText}
+                                        lightBubble={lightBubble}
+                                        onOpenBibleRef={onOpenBibleRef}
+                                      />
+                                    </p>
+                                  )}
+                                  {detectedLinks.map((lnk) => (
+                                    <ChatMediaAttachment
+                                      key={lnk.href}
+                                      link={lnk}
+                                      lightBubble={lightBubble}
+                                      backendBaseUrl={backendBaseUrl}
+                                      onOpenFloating={setFloatingMedia}
+                                    />
+                                  ))}
+                                </>
+                              );
+                            })()}
 
                             {/* Footer metadata (edited, pin, star, time, check ticks) */}
                             <div
@@ -2163,11 +2185,15 @@ export function ChatView({
                 <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-white/10 rounded-2xl border border-slate-200/80 dark:border-white/10">
                   {loadingDirectory ? (
                     <div className="p-6 text-center text-xs text-slate-500">Loading app users…</div>
+                  ) : directoryError ? (
+                    <div className="p-4 text-center text-xs text-red-600 dark:text-red-400 break-words">
+                      {directoryError}
+                    </div>
                   ) : pickerUsers.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-500 leading-relaxed">
                       {userPickerSearch
                         ? 'No users match your search.'
-                        : 'No other verified members listed yet. Once someone signs in and verifies their email, they appear here automatically.'}
+                        : 'No other verified members listed yet. Existing members appear here once they open the updated app while signed in and verified.'}
                     </div>
                   ) : (
                     pickerUsers.map((person) => (
@@ -2322,7 +2348,12 @@ export function ChatView({
                     <p className="text-[10px] font-semibold uppercase tracking-wide text-[#00a884] mb-1">
                       Live Preview ({attachPreview.mediaKind})
                     </p>
-                    <ChatMediaAttachment link={attachPreview} lightBubble />
+                    <ChatMediaAttachment
+                      link={attachPreview}
+                      lightBubble
+                      backendBaseUrl={backendBaseUrl}
+                      onOpenFloating={setFloatingMedia}
+                    />
                   </div>
                 )}
                 <button
@@ -2681,6 +2712,8 @@ export function ChatView({
           </div>
         </div>
       )}
+
+      <ChatFloatingViewer item={floatingMedia} onClose={() => setFloatingMedia(null)} />
     </div>
   );
 }

@@ -194,6 +194,8 @@ export function ChatFloatingViewer({ item, onClose }: ChatFloatingViewerProps) {
   const [isMuted, setIsMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const userPausedRef = useRef(false);
+  const pendingSeekRef = useRef<number | null>(null);
 
   const activeAspect =
     aspectPreset === 'auto'
@@ -234,6 +236,8 @@ export function ChatFloatingViewer({ item, onClose }: ChatFloatingViewerProps) {
     setNativeFailed(false);
     setControlsVisible(true);
     setCurrentTime(item.startTimeSec || 0);
+    pendingSeekRef.current = item.startTimeSec && item.startTimeSec > 0 ? item.startTimeSec : null;
+    userPausedRef.current = false;
     setDuration(0);
     setIsPlaying(item.kind === 'video' || item.kind === 'audio' || item.kind === 'embed');
     setRect(computeInitialRect(item, defaultRatio, 1, nextAudioOnly));
@@ -279,6 +283,11 @@ export function ChatFloatingViewer({ item, onClose }: ChatFloatingViewerProps) {
 
   const toggleAudioOnly = useCallback(() => {
     if (!item || !isVideoCapable) return;
+    const prevEl = audioOnly ? audioRef.current : videoRef.current;
+    if (prevEl && Number.isFinite(prevEl.currentTime) && prevEl.currentTime > 0) {
+      pendingSeekRef.current = prevEl.currentTime;
+      setCurrentTime(prevEl.currentTime);
+    }
     const next = !audioOnly;
     setAudioOnly(next);
     if (next && isFullscreen) {
@@ -429,15 +438,25 @@ export function ChatFloatingViewer({ item, onClose }: ChatFloatingViewerProps) {
     else if (controlsVisible) scheduleHide();
   };
 
-  const activeMediaEl = () => (item?.kind === 'audio' ? audioRef.current : videoRef.current);
+  const useNativeAudioEl = Boolean(item && !nativeFailed && (item.kind === 'audio' || (item.kind === 'video' && audioOnly)));
 
-  const togglePlay = () => {
+  const activeMediaEl = useCallback(
+    () => (useNativeAudioEl ? audioRef.current : videoRef.current),
+    [useNativeAudioEl],
+  );
+
+  const togglePlay = useCallback(() => {
     const el = activeMediaEl();
     if (!el) return;
-    if (el.paused) void el.play().catch(() => {});
-    else el.pause();
+    if (el.paused) {
+      userPausedRef.current = false;
+      void el.play().catch(() => {});
+    } else {
+      userPausedRef.current = true;
+      el.pause();
+    }
     revealControls();
-  };
+  }, [activeMediaEl, revealControls]);
 
   const toggleMute = () => {
     const el = activeMediaEl();
@@ -447,12 +466,75 @@ export function ChatFloatingViewer({ item, onClose }: ChatFloatingViewerProps) {
     revealControls();
   };
 
-  const seekBy = (delta: number) => {
-    const el = activeMediaEl();
-    if (!el) return;
-    el.currentTime = Math.max(0, Math.min(el.duration || Infinity, el.currentTime + delta));
-    revealControls();
-  };
+  const seekBy = useCallback(
+    (delta: number) => {
+      const el = activeMediaEl();
+      if (!el) return;
+      el.currentTime = Math.max(0, Math.min(el.duration || Infinity, el.currentTime + delta));
+      revealControls();
+    },
+    [activeMediaEl, revealControls],
+  );
+
+  // Register Media Session controls + keep background audio playing when leaving the app
+  useEffect(() => {
+    if (!item || isIframeMode) return;
+    const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+    const ms = nav && 'mediaSession' in nav ? nav.mediaSession : undefined;
+    if (ms) {
+      try {
+        ms.metadata = new MediaMetadata({
+          title: item.title || 'Righteous Living Audio',
+          artist: item.provider || 'Righteous Living',
+          album: audioOnly || item.kind === 'audio' ? 'Audio Mode' : 'Righteous Living',
+        });
+        ms.setActionHandler('play', () => {
+          userPausedRef.current = false;
+          void activeMediaEl()?.play().catch(() => {});
+        });
+        ms.setActionHandler('pause', () => {
+          userPausedRef.current = true;
+          activeMediaEl()?.pause();
+        });
+        ms.setActionHandler('seekbackward', () => seekBy(-10));
+        ms.setActionHandler('seekforward', () => seekBy(10));
+      } catch {
+        // Ignore unsupported Media Session API quirks
+      }
+    }
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && (item.kind === 'audio' || audioOnly) && !userPausedRef.current) {
+        const el = activeMediaEl();
+        if (el && el.paused) {
+          void el.play().catch(() => {});
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (ms) {
+        try {
+          ms.setActionHandler('play', null);
+          ms.setActionHandler('pause', null);
+          ms.setActionHandler('seekbackward', null);
+          ms.setActionHandler('seekforward', null);
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [item, isIframeMode, audioOnly, activeMediaEl, seekBy]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || isIframeMode) return;
+    try {
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    } catch {
+      // ignore
+    }
+  }, [isPlaying, isIframeMode]);
 
   if (!item) return null;
 
@@ -538,33 +620,37 @@ export function ChatFloatingViewer({ item, onClose }: ChatFloatingViewerProps) {
           />
         )}
 
-        {/* Native Video (kept mounted when audioOnly so audio continues seamlessly!) */}
-        {item.kind === 'video' && !nativeFailed && (
+        {/* Native Video (switches to a true <audio> element when audioOnly is active for reliable background audio) */}
+        {item.kind === 'video' && !nativeFailed && !audioOnly && (
           <video
             ref={videoRef}
             src={item.src}
             autoPlay
             playsInline
+            muted={isMuted}
             preload="auto"
             onLoadedMetadata={(e) => {
               const v = e.currentTarget;
               setDuration(Number.isFinite(v.duration) ? v.duration : 0);
-              if (item.startTimeSec && item.startTimeSec > 0 && Math.abs(v.currentTime - item.startTimeSec) > 1.5) {
+              const resumeAt = pendingSeekRef.current ?? item.startTimeSec ?? 0;
+              if (resumeAt > 0 && Math.abs(v.currentTime - resumeAt) > 1) {
                 try {
-                  v.currentTime = item.startTimeSec;
+                  v.currentTime = resumeAt;
                 } catch {
                   // ignore
                 }
               }
+              pendingSeekRef.current = null;
               if (v.videoWidth > 0 && v.videoHeight > 0) {
                 const ratio = v.videoWidth / v.videoHeight;
                 setNaturalAspect(ratio);
-                if (!isFullscreen && !audioOnly) {
+                if (!isFullscreen) {
                   setRect((prev) =>
                     clampPiPRect({ ...computeInitialRect(item, ratio, sizeStep, false), x: prev.x, y: prev.y }, 180, 120),
                   );
                 }
               }
+              if (!userPausedRef.current) void v.play().catch(() => {});
             }}
             onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
             onPlay={() => setIsPlaying(true)}
@@ -572,7 +658,7 @@ export function ChatFloatingViewer({ item, onClose }: ChatFloatingViewerProps) {
             onError={() => {
               if (item.drivePreviewUrl) setNativeFailed(true);
             }}
-            className={audioOnly ? 'w-px h-px opacity-0 pointer-events-none absolute' : 'w-full h-full object-contain bg-black'}
+            className="w-full h-full object-contain bg-black"
           />
         )}
 
@@ -591,12 +677,27 @@ export function ChatFloatingViewer({ item, onClose }: ChatFloatingViewerProps) {
                 </p>
               </div>
             </div>
-            {item.kind === 'audio' && (
+            {useNativeAudioEl && (
               <audio
                 ref={audioRef}
                 src={item.src}
                 autoPlay
-                onLoadedMetadata={(e) => setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0)}
+                muted={isMuted}
+                preload="auto"
+                onLoadedMetadata={(e) => {
+                  const a = e.currentTarget;
+                  setDuration(Number.isFinite(a.duration) ? a.duration : 0);
+                  const resumeAt = pendingSeekRef.current ?? 0;
+                  if (resumeAt > 0 && Math.abs(a.currentTime - resumeAt) > 1) {
+                    try {
+                      a.currentTime = resumeAt;
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  pendingSeekRef.current = null;
+                  if (!userPausedRef.current) void a.play().catch(() => {});
+                }}
                 onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                 onPlay={() => setIsPlaying(true)}
                 onPause={() => setIsPlaying(false)}
@@ -623,7 +724,7 @@ export function ChatFloatingViewer({ item, onClose }: ChatFloatingViewerProps) {
         )}
       </div>
 
-      {/* Slim always-available top handle for iframes so user can drag or tap once anytime */}
+      {/* Bottom-middle handle for iframes so user can drag or tap once anytime */}
       {isIframeMode && !controlsVisible && (
         <button
           type="button"
@@ -636,9 +737,9 @@ export function ChatFloatingViewer({ item, onClose }: ChatFloatingViewerProps) {
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           aria-label="Show controls"
-          className="absolute inset-x-0 top-0 h-6 z-30 flex items-center justify-center bg-black/30 hover:bg-black/50 transition-colors cursor-grab active:cursor-grabbing"
+          className="absolute inset-x-0 bottom-0 h-8 z-30 flex items-center justify-center bg-gradient-to-t from-black/55 to-transparent hover:from-black/75 transition-colors cursor-grab active:cursor-grabbing"
         >
-          <span className="h-1 w-10 rounded-full bg-white/80" />
+          <span className="h-1.5 w-16 rounded-full bg-white/90 shadow-sm" />
         </button>
       )}
 

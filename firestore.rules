@@ -272,7 +272,9 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'id', 'chatId', 'senderId', 'senderName', 'type', 'text',
         'voiceData', 'voiceMime', 'voiceDurationSec',
-        'replyToId', 'replyToText', 'replyToSender', 'createdAt'
+        'replyToId', 'replyToText', 'replyToSender',
+        'forwardedFrom', 'pinned', 'reactions', 'readBy', 'editedAt',
+        'createdAt'
       ])
       && isValidId(data.id)
       && isValidId(data.chatId)
@@ -286,6 +288,11 @@ service cloud.firestore {
       && isValidOptionalString(data, 'replyToId', 128)
       && isValidOptionalString(data, 'replyToText', 160)
       && isValidOptionalString(data, 'replyToSender', 60)
+      && isValidOptionalString(data, 'forwardedFrom', 60)
+      && isValidOptionalBool(data, 'pinned')
+      && (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 16))
+      && (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 50 && (data.readBy.size() == 0 || data.readBy[0] is string)))
+      && (!('editedAt' in data) || data.editedAt is timestamp)
       && data.createdAt is timestamp;
     }
 
@@ -563,8 +570,9 @@ service cloud.firestore {
 
     // ---------- Fellowship Chat (Free 1-on-1, Groups & Short Voice Notes) ----------
     match /chatProfiles/{userId} {
+      // Strictly non-PII display profiles (no email, phone, or address allowed by isValidChatProfile)
       allow get: if isSignedIn() && isValidId(userId);
-      allow list: if false;
+      allow list: if isSignedIn() && existing().displayName is string;
 
       allow create: if isVerifiedUser()
         && isValidId(userId)
@@ -609,7 +617,7 @@ service cloud.firestore {
     }
 
     match /chats/{chatId} {
-      allow get: if isSignedIn() && isValidId(chatId) && request.auth.uid in existing().memberIds;
+      allow get: if isSignedIn() && isValidId(chatId) && (resource == null || request.auth.uid in existing().memberIds);
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberIds;
 
       allow create: if isVerifiedUser()
@@ -675,7 +683,30 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberIds;
 
-        allow update: if false;
+        allow update: if isVerifiedUser()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming())
+          && incoming().id == existing().id
+          && incoming().chatId == existing().chatId
+          && incoming().senderId == existing().senderId
+          && incoming().senderName == existing().senderName
+          && incoming().type == existing().type
+          && incoming().createdAt == existing().createdAt
+          && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberIds
+          && (
+            // Action 1: Sender edits own text message
+            (existing().senderId == request.auth.uid
+              && existing().type == 'text'
+              && incoming().editedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt'])) ||
+            // Action 2: Any room member reacts with emoji
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactions']) ||
+            // Action 3: Any room member pins or unpins a message
+            incoming().diff(existing()).affectedKeys().hasOnly(['pinned']) ||
+            // Action 4: Any room member marks a message as read
+            incoming().diff(existing()).affectedKeys().hasOnly(['readBy'])
+          );
 
         allow delete: if isVerifiedUser()
           && isValidId(chatId)

@@ -103,6 +103,7 @@ interface OwnerStudioViewProps {
   ) => Promise<void>;
   onDeleteBroadcast?: (item: BroadcastMessage) => Promise<void>;
   onTogglePinBroadcast?: (item: BroadcastMessage) => Promise<void>;
+  onOpenDirectChat?: (uid: string, displayName: string) => void;
 }
 
 const PRESET_COVERS = [
@@ -164,6 +165,7 @@ export function OwnerStudioView({
   onSaveBroadcast,
   onDeleteBroadcast,
   onTogglePinBroadcast,
+  onOpenDirectChat,
 }: OwnerStudioViewProps) {
   const [studioTab, setStudioTab] = useState<'library' | 'editor' | 'branding' | 'updates'>(initialTab || 'library');
 
@@ -1580,6 +1582,7 @@ export function OwnerStudioView({
           onSaveBroadcast={onSaveBroadcast}
           onDeleteBroadcast={onDeleteBroadcast}
           onTogglePinBroadcast={onTogglePinBroadcast}
+          onOpenDirectChat={onOpenDirectChat}
         />
       )}
     </div>

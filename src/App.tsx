@@ -74,6 +74,7 @@ import {
   storage,
   testConnection,
 } from './lib/firebase';
+import { hashEmailForDirectory } from './lib/chatUtils';
 import {
   CATEGORY_MAP,
   CREATOR_PROFILE,
@@ -254,6 +255,7 @@ function RighteousLivingApp() {
   const [broadcasts, setBroadcasts] = useState<BroadcastMessage[]>([]);
   const [broadcastsOpen, setBroadcastsOpen] = useState(false);
   const [studioInitialTab, setStudioInitialTab] = useState<'library' | 'editor' | 'branding' | 'updates' | undefined>(undefined);
+  const [pendingChatTarget, setPendingChatTarget] = useState<{ uid: string; displayName: string; token: number } | null>(null);
   const [lastReadBroadcastMs, setLastReadBroadcastMs] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('rl_last_read_broadcast_at_v1') || '0');
@@ -364,8 +366,8 @@ function RighteousLivingApp() {
           broadcastsInitializedRef.current = true;
         }
       },
-      () => {
-        // Silently keep cached announcements if offline or rules not yet deployed
+      (err) => {
+        console.warn('Broadcasts listener error:', err);
       },
     );
     return unsub;
@@ -402,34 +404,46 @@ function RighteousLivingApp() {
       isNew: boolean,
     ) => {
       if (!auth.currentUser) throw new Error('Please sign in as the owner first.');
-      await ensureFreshAuthToken();
-      const ref = doc(db, 'broadcasts', draft.id);
-      if (isNew) {
-        const payload: Record<string, unknown> = {
-          id: draft.id,
-          title: draft.title,
-          message: draft.message,
-          tag: draft.tag,
-          pinned: draft.pinned,
-          authorId: auth.currentUser.uid,
-          authorName: draft.authorName,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-        if (draft.actionUrl) payload.actionUrl = draft.actionUrl;
-        if (draft.actionLabel) payload.actionLabel = draft.actionLabel;
-        await setDoc(ref, payload);
-      } else {
-        const patch: Record<string, unknown> = {
-          title: draft.title,
-          message: draft.message,
-          tag: draft.tag,
-          pinned: draft.pinned,
-          actionUrl: draft.actionUrl || '',
-          actionLabel: draft.actionLabel || '',
-          updatedAt: serverTimestamp(),
-        };
-        await updateDoc(ref, patch);
+      const run = async () => {
+        const ref = doc(db, 'broadcasts', draft.id);
+        if (isNew) {
+          const payload: Record<string, unknown> = {
+            id: draft.id,
+            title: draft.title,
+            message: draft.message,
+            tag: draft.tag,
+            pinned: draft.pinned,
+            authorId: auth.currentUser!.uid,
+            authorName: draft.authorName,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (draft.actionUrl) payload.actionUrl = draft.actionUrl;
+          if (draft.actionLabel) payload.actionLabel = draft.actionLabel;
+          await setDoc(ref, payload);
+        } else {
+          const patch: Record<string, unknown> = {
+            title: draft.title,
+            message: draft.message,
+            tag: draft.tag,
+            pinned: draft.pinned,
+            actionUrl: draft.actionUrl || '',
+            actionLabel: draft.actionLabel || '',
+            updatedAt: serverTimestamp(),
+          };
+          await updateDoc(ref, patch);
+        }
+      };
+      try {
+        await ensureFreshAuthToken(false);
+        await run();
+      } catch (err) {
+        if (isPermissionDeniedError(err) && auth.currentUser) {
+          await ensureFreshAuthToken(true);
+          await run();
+        } else {
+          throw err;
+        }
       }
       showToast(isNew ? 'Update sent to all users!' : 'Broadcast updated.');
     },
@@ -439,8 +453,17 @@ function RighteousLivingApp() {
   const handleDeleteBroadcast = useCallback(
     async (item: BroadcastMessage) => {
       if (!auth.currentUser) throw new Error('Please sign in as the owner first.');
-      await ensureFreshAuthToken();
-      await deleteDoc(doc(db, 'broadcasts', item.id));
+      try {
+        await ensureFreshAuthToken(false);
+        await deleteDoc(doc(db, 'broadcasts', item.id));
+      } catch (err) {
+        if (isPermissionDeniedError(err) && auth.currentUser) {
+          await ensureFreshAuthToken(true);
+          await deleteDoc(doc(db, 'broadcasts', item.id));
+        } else {
+          throw err;
+        }
+      }
       showToast('Broadcast deleted.');
     },
     [showToast],
@@ -449,14 +472,31 @@ function RighteousLivingApp() {
   const handleTogglePinBroadcast = useCallback(
     async (item: BroadcastMessage) => {
       if (!auth.currentUser) throw new Error('Please sign in as the owner first.');
-      await ensureFreshAuthToken();
-      await updateDoc(doc(db, 'broadcasts', item.id), {
-        pinned: !item.pinned,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await ensureFreshAuthToken(false);
+        await updateDoc(doc(db, 'broadcasts', item.id), {
+          pinned: !item.pinned,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        if (isPermissionDeniedError(err) && auth.currentUser) {
+          await ensureFreshAuthToken(true);
+          await updateDoc(doc(db, 'broadcasts', item.id), {
+            pinned: !item.pinned,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          throw err;
+        }
+      }
     },
     [],
   );
+
+  const handleOpenDirectChatWithUser = useCallback((uid: string, displayName: string) => {
+    setPendingChatTarget({ uid, displayName, token: Date.now() });
+    setActiveView('chat');
+  }, []);
 
   // Apply theme, dark mode, and reduced motion preferences to <html>
   useEffect(() => {
@@ -488,6 +528,46 @@ function RighteousLivingApp() {
     });
     return unsub;
   }, []);
+
+  // Automatically register verified app users in the non-PII chatProfiles directory once so everyone appears in the users list
+  useEffect(() => {
+    if (!user || !(emailVerifiedFlag || user.emailVerified)) return;
+    let active = true;
+    const ensureDirectoryEntry = async () => {
+      try {
+        const profRef = doc(db, 'chatProfiles', user.uid);
+        const snap = await getDoc(profRef);
+        const fallbackName = (user.displayName || user.email?.split('@')[0] || 'Friend').slice(0, 60);
+        if (!snap.exists() && active) {
+          await setDoc(profRef, {
+            uid: user.uid,
+            displayName: fallbackName,
+            statusText: 'Walking with Jesus · Aluta Continua',
+            bio: '',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        if (user.email && active) {
+          const emailHash = await hashEmailForDirectory(user.email);
+          const dirRef = doc(db, 'chatDirectory', emailHash);
+          const dirSnap = await getDoc(dirRef);
+          if (!dirSnap.exists() && active) {
+            await setDoc(dirRef, {
+              uid: user.uid,
+              displayName: (snap.exists() ? (snap.data()?.displayName as string) : fallbackName) || fallbackName,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('Directory registration note:', err);
+      }
+    };
+    void ensureDirectoryEntry();
+    return () => {
+      active = false;
+    };
+  }, [user, emailVerifiedFlag]);
 
   const handleRefreshUser = useCallback(async () => {
     if (!auth.currentUser) return;
@@ -1337,6 +1417,7 @@ function RighteousLivingApp() {
     { id: 'today', label: tr(uiLang, 'nav.today'), Icon: Home, colorClass: 'text-amber-600 dark:text-amber-400', activeBg: 'bg-gradient-to-r from-amber-500 to-orange-500' },
     { id: 'bible', label: tr(uiLang, 'nav.bible'), Icon: BookText, colorClass: 'text-blue-600 dark:text-blue-400', activeBg: 'bg-gradient-to-r from-blue-500 to-indigo-500' },
     { id: 'library', label: tr(uiLang, 'nav.library'), Icon: BookOpen, colorClass: 'text-emerald-600 dark:text-emerald-400', activeBg: 'bg-gradient-to-r from-emerald-500 to-teal-500' },
+    { id: 'chat', label: tr(uiLang, 'nav.chat'), Icon: MessageCircle, colorClass: 'text-sky-600 dark:text-sky-400', activeBg: 'bg-gradient-to-r from-sky-500 to-indigo-500' },
     { id: 'prayer', label: tr(uiLang, 'nav.prayer'), Icon: Heart, colorClass: 'text-rose-600 dark:text-rose-400', activeBg: 'bg-gradient-to-r from-rose-500 to-pink-500' },
     { id: 'downloads', label: tr(uiLang, 'nav.saved'), Icon: HardDriveDownload, colorClass: 'text-cyan-600 dark:text-cyan-400', activeBg: 'bg-gradient-to-r from-cyan-500 to-sky-500' },
     { id: 'studio', label: tr(uiLang, 'nav.studio'), Icon: Upload, colorClass: 'text-purple-600 dark:text-purple-400', activeBg: 'bg-gradient-to-r from-violet-500 to-fuchsia-500' },
@@ -1424,19 +1505,6 @@ function RighteousLivingApp() {
                   {unreadBroadcastCount > 9 ? '9+' : unreadBroadcastCount}
                 </span>
               )}
-            </button>
-            <button
-              onClick={() => setActiveView('chat')}
-              className={`inline-flex h-8 w-8 sm:h-auto sm:w-auto items-center justify-center sm:gap-1.5 rounded-full sm:px-3.5 sm:py-2 text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 ${
-                activeView === 'chat'
-                  ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white shadow-sm'
-                  : 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50'
-              }`}
-              aria-label="Fellowship Chat"
-              title="Fellowship Chat"
-            >
-              <MessageCircle className="h-4 w-4" />
-              <span className="hidden sm:inline">Chat</span>
             </button>
             <button
               onClick={() => setActiveView('settings')}
@@ -1990,6 +2058,8 @@ function RighteousLivingApp() {
                 onRefreshUser={handleRefreshUser}
                 onNotice={showToast}
                 onOpenBibleRef={openBibleRef}
+                initialDirectTarget={pendingChatTarget}
+                onClearInitialDirectTarget={() => setPendingChatTarget(null)}
               />
             </motion.div>
           )}
@@ -2092,6 +2162,7 @@ function RighteousLivingApp() {
                 onSaveBroadcast={handleSaveBroadcast}
                 onDeleteBroadcast={handleDeleteBroadcast}
                 onTogglePinBroadcast={handleTogglePinBroadcast}
+                onOpenDirectChat={handleOpenDirectChatWithUser}
               />
             </motion.div>
           )}
@@ -2127,7 +2198,7 @@ function RighteousLivingApp() {
         </AnimatePresence>
       </main>
 
-      {/* Mobile Fixed Bottom Navigation Bar (always shows all 6 tabs with clear active highlight) */}
+      {/* Mobile Fixed Bottom Navigation Bar (all 7 tabs with Chat between Library and Prayer) */}
       <nav
         aria-label="Primary navigation"
         className="md:hidden fixed bottom-0 inset-x-0 w-full max-w-[100vw] z-30 h-16 bg-white/95 dark:bg-[#14171d]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800/80 pb-safe overflow-hidden"
@@ -2136,7 +2207,7 @@ function RighteousLivingApp() {
           aria-hidden="true"
           className="sacred-header-glow pointer-events-none absolute inset-x-0 top-0 h-[2px]"
         />
-        <div className="grid grid-cols-6 h-full w-full items-center">
+        <div className="grid grid-cols-7 h-full w-full items-center">
           {navItems.map(({ id, label, Icon, colorClass, activeBg }) => {
             const active = activeView === id;
             return (
@@ -2144,25 +2215,25 @@ function RighteousLivingApp() {
                 key={id}
                 onClick={() => setActiveView(id)}
                 aria-current={active ? 'page' : undefined}
-                className={`relative min-w-0 h-full flex flex-col items-center justify-center px-0.5 transition-all ${
-                  active ? 'opacity-100' : 'opacity-60 hover:opacity-90'
+                className={`relative min-w-0 h-full flex flex-col items-center justify-center px-0 transition-all ${
+                  active ? 'opacity-100' : 'opacity-65 hover:opacity-95'
                 }`}
               >
                 {active && (
                   <span
                     aria-hidden="true"
-                    className={`absolute top-0 left-1/2 -translate-x-1/2 h-[3px] w-8 rounded-b-full ${activeBg}`}
+                    className={`absolute top-0 left-1/2 -translate-x-1/2 h-[3px] w-7 rounded-b-full ${activeBg}`}
                   />
                 )}
                 <span
-                  className={`flex items-center justify-center rounded-full px-2.5 py-0.5 transition-all ${
+                  className={`flex items-center justify-center rounded-full px-2 py-0.5 transition-all ${
                     active ? `${activeBg} text-white shadow-sm scale-105` : colorClass
                   }`}
                 >
-                  <Icon className="h-[18px] w-[18px] shrink-0" />
+                  <Icon className="h-[17px] w-[17px] shrink-0" />
                 </span>
                 <span
-                  className={`text-[10px] mt-0.5 leading-tight truncate max-w-full ${
+                  className={`text-[9px] mt-0.5 leading-tight truncate max-w-full ${
                     active ? `${colorClass} font-bold` : `${colorClass} font-medium`
                   }`}
                 >

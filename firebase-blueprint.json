@@ -154,7 +154,7 @@
     },
     "ChatProfile": {
       "title": "ChatProfile",
-      "description": "Public-to-signed-in fellowship chat display profile (contains no email or private PII).",
+      "description": "Public-to-signed-in fellowship chat display profile (listable by signed-in users for tapping contacts directly; contains no email or private PII).",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -214,6 +214,11 @@
         "replyToId": { "type": "string", "maxLength": 128 },
         "replyToText": { "type": "string", "maxLength": 160 },
         "replyToSender": { "type": "string", "maxLength": 60 },
+        "forwardedFrom": { "type": "string", "maxLength": 60 },
+        "pinned": { "type": "boolean" },
+        "reactions": { "type": "object", "description": "Bounded map of emoji reaction keys to arrays of reacting user UIDs." },
+        "readBy": { "type": "array", "description": "Bounded list of user UIDs who have viewed the message (up to 50)." },
+        "editedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "chatId", "senderId", "senderName", "type", "text", "createdAt"]

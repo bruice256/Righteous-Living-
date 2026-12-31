@@ -8,6 +8,7 @@ export interface ResolvedMediaLink {
   provider: string;
   converted: boolean;
   inferredMediaType?: 'audio' | 'video' | 'document';
+  isVertical?: boolean;
   note?: string;
 }
 
@@ -148,10 +149,11 @@ export function resolveMediaLink(rawInput: string | undefined | null): ResolvedM
     }
   }
 
-  // 4. YouTube -> privacy-enhanced in-app embed player (default to highest HD quality)
+  // 4. YouTube -> privacy-enhanced in-app embed player (default to highest HD quality, detect Shorts 9:16)
   const ytId = extractYouTubeId(parsed);
   if (ytId) {
-    const embedUrl = `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&modestbranding=1&playsinline=1&vq=hd1080`;
+    const isShort = /\/shorts\//i.test(parsed.pathname);
+    const embedUrl = `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&modestbranding=1&playsinline=1&iv_load_policy=3&vq=hd1080&fs=0`;
     return {
       originalUrl,
       url: originalUrl,
@@ -160,7 +162,10 @@ export function resolveMediaLink(rawInput: string | undefined | null): ResolvedM
       provider: 'YouTube',
       converted: true,
       inferredMediaType: 'video',
-      note: 'YouTube videos cannot be extracted as raw files, so this will play embedded right inside the app player.',
+      isVertical: isShort,
+      note: isShort
+        ? 'YouTube Short plays vertically inside the app player.'
+        : 'YouTube videos cannot be extracted as raw files, so this will play embedded right inside the app player.',
     };
   }
 
@@ -213,6 +218,105 @@ export function resolveMediaLink(rawInput: string | undefined | null): ResolvedM
         note: 'Spotify audio will play embedded inside the app player.',
       };
     }
+  }
+
+  // 7b. Apple Music -> official embed player
+  if (host === 'music.apple.com' && parsed.pathname.length > 2) {
+    const embedUrl = originalUrl.replace(/^https?:\/\/music\.apple\.com\//i, 'https://embed.music.apple.com/');
+    return {
+      originalUrl,
+      url: originalUrl,
+      embedUrl,
+      mode: 'embed',
+      provider: 'Apple Music',
+      converted: true,
+      inferredMediaType: 'audio',
+      note: 'Apple Music track or playlist plays embedded inside the app player.',
+    };
+  }
+
+  // 7c. TikTok -> official vertical embed player
+  if (host === 'tiktok.com' || host === 'm.tiktok.com' || host === 'vt.tiktok.com') {
+    const tt = parsed.pathname.match(/\/video\/(\d{6,25})/);
+    if (tt) {
+      return {
+        originalUrl,
+        url: originalUrl,
+        embedUrl: `https://www.tiktok.com/embed/v2/${tt[1]}`,
+        mode: 'embed',
+        provider: 'TikTok',
+        converted: true,
+        inferredMediaType: 'video',
+        isVertical: true,
+        note: 'TikTok video plays vertically inside the app player.',
+      };
+    }
+  }
+
+  // 7d. Mixcloud -> official audio widget
+  if (host === 'mixcloud.com') {
+    const embedUrl = `https://www.mixcloud.com/widget/iframe/?hide_cover=1&light=0&feed=${encodeURIComponent(parsed.pathname)}`;
+    return {
+      originalUrl,
+      url: originalUrl,
+      embedUrl,
+      mode: 'embed',
+      provider: 'Mixcloud',
+      converted: true,
+      inferredMediaType: 'audio',
+    };
+  }
+
+  // 7e. Streamable / Loom / TED / Twitch / Audiomack
+  if (host === 'streamable.com') {
+    const sid = parsed.pathname.replace(/^\/+/, '').split('/')[0];
+    if (sid && /^[a-zA-Z0-9]+$/.test(sid)) {
+      return {
+        originalUrl,
+        url: originalUrl,
+        embedUrl: `https://streamable.com/e/${sid}`,
+        mode: 'embed',
+        provider: 'Streamable',
+        converted: true,
+        inferredMediaType: 'video',
+      };
+    }
+  }
+  if (host === 'loom.com') {
+    const lm = parsed.pathname.match(/\/share\/([a-zA-Z0-9]+)/);
+    if (lm) {
+      return {
+        originalUrl,
+        url: originalUrl,
+        embedUrl: `https://www.loom.com/embed/${lm[1]}`,
+        mode: 'embed',
+        provider: 'Loom',
+        converted: true,
+        inferredMediaType: 'video',
+      };
+    }
+  }
+  if (host === 'ted.com' && parsed.pathname.startsWith('/talks/')) {
+    return {
+      originalUrl,
+      url: originalUrl,
+      embedUrl: `https://embed.ted.com${parsed.pathname}`,
+      mode: 'embed',
+      provider: 'TED',
+      converted: true,
+      inferredMediaType: 'video',
+    };
+  }
+  if (host === 'audiomack.com' && parsed.pathname.split('/').filter(Boolean).length >= 3) {
+    return {
+      originalUrl,
+      url: originalUrl,
+      embedUrl: `https://audiomack.com/embed${parsed.pathname}`,
+      mode: 'embed',
+      provider: 'Audiomack',
+      converted: true,
+      inferredMediaType: 'audio',
+    };
   }
 
   // 8. OneDrive -> add download=1 where supported

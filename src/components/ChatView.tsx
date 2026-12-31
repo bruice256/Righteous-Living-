@@ -1853,7 +1853,9 @@ export function ChatView({
                                       link={lnk}
                                       lightBubble={lightBubble}
                                       backendBaseUrl={backendBaseUrl}
+                                      activeFloatingId={floatingMedia?.id || null}
                                       onOpenFloating={setFloatingMedia}
+                                      onCloseFloating={() => setFloatingMedia(null)}
                                     />
                                   ))}
                                 </>
@@ -2352,7 +2354,9 @@ export function ChatView({
                       link={attachPreview}
                       lightBubble
                       backendBaseUrl={backendBaseUrl}
+                      activeFloatingId={floatingMedia?.id || null}
                       onOpenFloating={setFloatingMedia}
+                      onCloseFloating={() => setFloatingMedia(null)}
                     />
                   </div>
                 )}

@@ -704,6 +704,16 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
         return current;
       };
 
+      // Helper: safely extract HTML attribute/meta value
+      const decodeHtml = (s: string) =>
+        s
+          .replace(/&amp;/g, '&')
+          .replace(/&quot;/g, '"')
+          .replace(/&#39;/g, "'")
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .trim();
+
       // 1. SoundCloud (incl. on.soundcloud.com short links) via official oEmbed
       if (host === 'soundcloud.com' || host === 'on.soundcloud.com' || host === 'm.soundcloud.com') {
         const target = await resolveFinal(rawUrl);
@@ -712,41 +722,213 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
           headers: { 'User-Agent': 'Mozilla/5.0 Chrome/126.0.0.0' },
         });
         if (oeResp.ok) {
-          const data = (await oeResp.json()) as { html?: string };
+          const data = (await oeResp.json()) as { html?: string; title?: string; thumbnail_url?: string };
           const srcMatch = data.html?.match(/src=["']([^"']+)["']/i);
           if (srcMatch?.[1]) {
-            res.json({ embedUrl: srcMatch[1].replace(/&amp;/g, '&'), provider: 'SoundCloud' });
+            res.json({
+              embedUrl: decodeHtml(srcMatch[1]),
+              provider: 'SoundCloud',
+              mediaType: 'audio',
+              title: data.title || 'SoundCloud',
+              image: data.thumbnail_url || '',
+              canEmbed: true,
+            });
             return;
           }
         }
       }
 
-      // 2. Universal webpage embed discovery (oEmbed <link>, twitter:player, og:video, embeddable <iframe>)
+      // 2. Apple Music -> official embed.music.apple.com player
+      if (host === 'music.apple.com') {
+        const embedUrl = rawUrl.replace(/^https?:\/\/music\.apple\.com\//i, 'https://embed.music.apple.com/');
+        if (/^https:\/\/embed\.music\.apple\.com\/.+/i.test(embedUrl)) {
+          res.json({
+            embedUrl,
+            provider: 'Apple Music',
+            mediaType: 'audio',
+            title: 'Apple Music',
+            canEmbed: true,
+          });
+          return;
+        }
+      }
+
+      // 3. Universal webpage discovery (oEmbed, twitter:player, og:video/audio, <video>/<audio>, JSON-LD, <iframe>, metadata, frameability)
       const finalUrl = await resolveFinal(rawUrl);
       await assertSafePublicUrl(finalUrl);
+      const finalParsed = new URL(finalUrl);
+      const finalHost = finalParsed.hostname.replace(/^www\./i, '').toLowerCase();
+
+      // Re-check SoundCloud / Apple Music after shortlink redirects
+      if (finalHost === 'soundcloud.com' || finalHost === 'm.soundcloud.com') {
+        try {
+          const oembedUrl = `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(finalUrl)}`;
+          const oeResp = await fetch(oembedUrl, { headers: { 'User-Agent': 'Mozilla/5.0 Chrome/126.0.0.0' } });
+          if (oeResp.ok) {
+            const data = (await oeResp.json()) as { html?: string; title?: string; thumbnail_url?: string };
+            const srcMatch = data.html?.match(/src=["']([^"']+)["']/i);
+            if (srcMatch?.[1]) {
+              res.json({
+                embedUrl: decodeHtml(srcMatch[1]),
+                provider: 'SoundCloud',
+                mediaType: 'audio',
+                title: data.title || 'SoundCloud',
+                image: data.thumbnail_url || '',
+                canEmbed: true,
+              });
+              return;
+            }
+          }
+        } catch {
+          // continue
+        }
+      }
+
+      if (finalHost === 'music.apple.com') {
+        res.json({
+          embedUrl: finalUrl.replace(/^https?:\/\/music\.apple\.com\//i, 'https://embed.music.apple.com/'),
+          provider: 'Apple Music',
+          mediaType: 'audio',
+          title: 'Apple Music',
+          canEmbed: true,
+        });
+        return;
+      }
+
       const pageResp = await fetch(finalUrl, {
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
           Accept: 'text/html,application/xhtml+xml,*/*',
         },
       });
-      if (pageResp.ok && (pageResp.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
-        const html = await pageResp.text();
+      const xfo = (pageResp.headers.get('x-frame-options') || '').toLowerCase();
+      const csp = (pageResp.headers.get('content-security-policy') || '').toLowerCase();
+      const blocksFrame =
+        xfo.includes('deny') ||
+        xfo.includes('sameorigin') ||
+        /frame-ancestors\s+(?:'none'|'self')/.test(csp);
+      const canEmbed = !blocksFrame && pageResp.ok;
 
-        // 2a. <link rel="alternate" type="application/json+oembed" href="...">
+      const contentType = (pageResp.headers.get('content-type') || '').toLowerCase();
+      if (pageResp.ok && (contentType.startsWith('video/') || contentType.startsWith('audio/') || contentType.startsWith('image/'))) {
+        const mType = contentType.startsWith('video/') ? 'video' : contentType.startsWith('audio/') ? 'audio' : 'image';
+        res.json({
+          embedUrl: '',
+          mediaUrl: finalUrl,
+          mediaType: mType,
+          provider: finalHost,
+          title: finalParsed.pathname.split('/').filter(Boolean).pop() || finalHost,
+          canEmbed: true,
+        });
+        return;
+      }
+
+      if (pageResp.ok && contentType.includes('text/html')) {
+        const html = (await pageResp.text()).slice(0, 350_000);
+
+        const title = decodeHtml(
+          html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+            html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i)?.[1] ||
+            html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] ||
+            '',
+        ).slice(0, 140);
+
+        const description = decodeHtml(
+          html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+            html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+            '',
+        ).slice(0, 220);
+
+        const rawImage =
+          html.match(/<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+          html.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+          '';
+        let image = '';
+        if (rawImage) {
+          try {
+            image = new URL(decodeHtml(rawImage), finalUrl).href;
+          } catch {
+            image = '';
+          }
+        }
+
+        const isVertical =
+          /\/shorts\//i.test(finalUrl) ||
+          /tiktok\.com/i.test(finalHost) ||
+          (() => {
+            const w = Number.parseInt(html.match(/property=["']og:video:width["'][^>]+content=["'](\d+)["']/i)?.[1] || '', 10);
+            const h = Number.parseInt(html.match(/property=["']og:video:height["'][^>]+content=["'](\d+)["']/i)?.[1] || '', 10);
+            return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > w;
+          })();
+
+        // 3a. Direct playable stream extraction (og:video / og:audio / twitter:player:stream / <video>/<audio>/<source> / JSON-LD contentUrl)
+        const directCandidates: { url: string; mediaType: 'video' | 'audio' }[] = [];
+        const addDirect = (raw: string | undefined, kind: 'video' | 'audio') => {
+          if (!raw) return;
+          const clean = decodeHtml(raw);
+          if (!clean || /^blob:|^data:/i.test(clean)) return;
+          try {
+            const abs = new URL(clean, finalUrl).href;
+            if (!/^https?:\/\//i.test(abs)) return;
+            if (/\.(mp4|m4v|webm|mov|m3u8)(\?|#|$)/i.test(abs)) {
+              directCandidates.push({ url: abs, mediaType: 'video' });
+            } else if (/\.(mp3|m4a|wav|ogg|aac|flac|opus)(\?|#|$)/i.test(abs)) {
+              directCandidates.push({ url: abs, mediaType: 'audio' });
+            } else if (kind === 'audio' && /stream|listen|radio|podcast|audio/i.test(abs)) {
+              directCandidates.push({ url: abs, mediaType: 'audio' });
+            }
+          } catch {
+            // skip
+          }
+        };
+
+        for (const m of html.matchAll(/<meta[^>]+property=["']og:video(?::secure_url|:url)?["'][^>]+content=["']([^"']+)["']/gi)) addDirect(m[1], 'video');
+        for (const m of html.matchAll(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:video(?::secure_url|:url)?["']/gi)) addDirect(m[1], 'video');
+        for (const m of html.matchAll(/<meta[^>]+property=["']og:audio(?::secure_url|:url)?["'][^>]+content=["']([^"']+)["']/gi)) addDirect(m[1], 'audio');
+        for (const m of html.matchAll(/<meta[^>]+name=["']twitter:player:stream["'][^>]+content=["']([^"']+)["']/gi)) addDirect(m[1], 'video');
+        for (const m of html.matchAll(/<(?:video|source)[^>]+src=["']([^"']+)["']/gi)) addDirect(m[1], 'video');
+        for (const m of html.matchAll(/<audio[^>]+src=["']([^"']+)["']/gi)) addDirect(m[1], 'audio');
+        for (const m of html.matchAll(/"contentUrl"\s*:\s*"([^"]+)"/gi)) addDirect(m[1].replace(/\\\//g, '/'), 'video');
+
+        if (directCandidates.length > 0) {
+          res.json({
+            embedUrl: '',
+            mediaUrl: directCandidates[0].url,
+            mediaType: directCandidates[0].mediaType,
+            provider: finalHost,
+            title,
+            description,
+            image,
+            isVertical,
+            canEmbed,
+          });
+          return;
+        }
+
+        // 3b. <link rel="alternate" type="application/json+oembed" href="...">
         const oeLinkMatch =
           html.match(/<link[^>]+type=["']application\/json\+oembed["'][^>]+href=["']([^"']+)["']/i) ||
           html.match(/<link[^>]+href=["']([^"']+)["'][^>]+type=["']application\/json\+oembed["']/i);
         if (oeLinkMatch?.[1]) {
           try {
-            const oeEndpoint = new URL(oeLinkMatch[1].replace(/&amp;/g, '&'), finalUrl).href;
+            const oeEndpoint = new URL(decodeHtml(oeLinkMatch[1]), finalUrl).href;
             await assertSafePublicUrl(oeEndpoint);
             const oeResp = await fetch(oeEndpoint, { headers: { 'User-Agent': 'Mozilla/5.0 Chrome/126.0.0.0' } });
             if (oeResp.ok) {
-              const oeData = (await oeResp.json()) as { html?: string; provider_name?: string };
+              const oeData = (await oeResp.json()) as { html?: string; provider_name?: string; title?: string; thumbnail_url?: string; width?: number; height?: number; type?: string };
               const iframeSrc = oeData.html?.match(/src=["']([^"']+)["']/i)?.[1];
               if (iframeSrc && /^https?:\/\//i.test(iframeSrc)) {
-                res.json({ embedUrl: iframeSrc.replace(/&amp;/g, '&'), provider: oeData.provider_name || host });
+                const oeVertical = Boolean(oeData.width && oeData.height && oeData.height > oeData.width);
+                res.json({
+                  embedUrl: decodeHtml(iframeSrc),
+                  provider: oeData.provider_name || finalHost,
+                  mediaType: oeData.type === 'video' ? 'video' : /audio|music|sound/i.test(oeData.provider_name || '') ? 'audio' : 'embed',
+                  title: oeData.title || title,
+                  description,
+                  image: oeData.thumbnail_url || image,
+                  isVertical: isVertical || oeVertical,
+                  canEmbed: true,
+                });
                 return;
               }
             }
@@ -755,38 +937,68 @@ Firestore and built-in offline templates work out of the box inside the APK. If 
           }
         }
 
-        // 2b. twitter:player or og:video:url (only when pointing to an HTTPS embed URL)
+        // 3c. twitter:player
         const metaPlayer =
           html.match(/<meta[^>]+name=["']twitter:player["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
           html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:player["']/i)?.[1];
         if (metaPlayer) {
-          const abs = new URL(metaPlayer.replace(/&amp;/g, '&'), finalUrl).href;
+          const abs = new URL(decodeHtml(metaPlayer), finalUrl).href;
           if (/^https?:\/\//i.test(abs)) {
-            res.json({ embedUrl: abs, provider: host });
+            res.json({
+              embedUrl: abs,
+              provider: finalHost,
+              mediaType: 'video',
+              title,
+              description,
+              image,
+              isVertical,
+              canEmbed: true,
+            });
             return;
           }
         }
 
-        // 2c. First legitimate media <iframe> (skip trackers/ads/captchas)
+        // 3d. First legitimate media <iframe> (skip trackers/ads/captchas)
         const skipIframeRe = /googletagmanager|doubleclick|googlesyndication|facebook\.com\/tr|recaptcha|hcaptcha|analytics|ads\.|adservice|cookie|consent|ns\.html|about:blank/i;
         for (const m of html.matchAll(/<iframe[^>]+src=["']([^"']+)["']/gi)) {
-          const rawSrc = m[1]?.replace(/&amp;/g, '&').trim();
+          const rawSrc = m[1] ? decodeHtml(m[1]) : '';
           if (!rawSrc || skipIframeRe.test(rawSrc)) continue;
           try {
             const abs = new URL(rawSrc, finalUrl).href;
             if (/^https:\/\//i.test(abs)) {
-              res.json({ embedUrl: abs, provider: host });
+              res.json({
+                embedUrl: abs,
+                provider: finalHost,
+                mediaType: 'embed',
+                title,
+                description,
+                image,
+                isVertical,
+                canEmbed: true,
+              });
               return;
             }
           } catch {
             // skip invalid URL
           }
         }
+
+        // 3e. Return rich metadata & whether this webpage permits in-app iframe viewing
+        res.json({
+          embedUrl: canEmbed ? finalUrl : '',
+          provider: finalHost,
+          mediaType: 'webpage',
+          title,
+          description,
+          image,
+          canEmbed,
+        });
+        return;
       }
 
-      res.json({ embedUrl: '', provider: '' });
+      res.json({ embedUrl: '', provider: finalHost, canEmbed: false });
     } catch {
-      res.json({ embedUrl: '', provider: '' });
+      res.json({ embedUrl: '', provider: '', canEmbed: false });
     }
   });
 

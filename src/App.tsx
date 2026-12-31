@@ -1867,7 +1867,7 @@ function RighteousLivingApp() {
             </motion.div>
           )}
 
-          {/* COMPLETE 66-BOOK BIBLE VIEW (OFFLINE WEB + STREAMING AUDIO + GRN/DBS HUB) */}
+          {/* COMPLETE 66-BOOK BIBLE VIEW (OFFLINE WEB + STREAMING AUDIO + GRN HUB) */}
           {activeView === 'bible' && (
             <motion.div
               key="bible"
@@ -2371,7 +2371,7 @@ function RighteousLivingApp() {
           </div>
         </div>
       </footer>
-              {/* In-App Partner Websites Hub (Bible.com, Pray as You Go, GRN, DBS) */}
+              {/* In-App Partner Websites Hub (Bible.com, Pray as You Go, GRN) */}
       <AnimatePresence>
         {openPartnerHub && (
           <motion.div
@@ -2384,7 +2384,7 @@ function RighteousLivingApp() {
             <div className="max-w-5xl mx-auto">
               <ResourcesHubView
                 initialPartner={openPartnerHub}
-                visiblePartners={['biblecom', 'prayasyougo', 'grn', 'dbs']}
+                visiblePartners={['biblecom', 'prayasyougo', 'grn']}
                 onBack={() => setOpenPartnerHub(null)}
               />
             </div>

@@ -14,7 +14,6 @@ import {
   RotateCw,
   Trash2,
   Globe,
-  Headphones,
   Upload,
   Sparkles,
   WifiOff,
@@ -117,7 +116,7 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
 
   const initialPos = useMemo(() => loadBibleLastPosition(), []);
   const [subTab, setSubTab] = useState<BibleSubTab>('read');
-  const [partnerStart, setPartnerStart] = useState<'grn' | 'dbs'>('grn');
+  const [partnerStart, setPartnerStart] = useState<'grn'>('grn');
 
   const [bookId, setBookId] = useState<string>(initialPos.bookId || 'gen');
   const [chapter, setChapter] = useState<number>(initialPos.chapter || 1);
@@ -817,7 +816,7 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
           </h1>
         </div>
 
-        {/* Partner Links (GRN & DBS) */}
+        {/* Partner Link (GRN) */}
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
@@ -829,17 +828,6 @@ export function BibleView({ prefs, isOwner, onSaveQuote, onToast, jumpTarget }: 
           >
             <Globe className="h-3.5 w-3.5" />
             GRN Audio
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPartnerStart('dbs');
-              setSubTab('partners');
-            }}
-            className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap"
-          >
-            <Headphones className="h-3.5 w-3.5" />
-            DBS Resources
           </button>
         </div>
       </div>

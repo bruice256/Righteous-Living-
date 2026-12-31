@@ -6,7 +6,6 @@ import {
   ExternalLink,
   Headphones,
   Home,
-  Library,
   Lock,
   Monitor,
   Radio,
@@ -14,7 +13,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 
-export type ResourcePartner = 'grn' | 'dbs' | 'biblecom' | 'prayasyougo';
+export type ResourcePartner = 'grn' | 'biblecom' | 'prayasyougo';
 
 interface PartnerConfig {
   id: ResourcePartner;
@@ -39,20 +38,6 @@ export const RESOURCE_PARTNERS: Record<ResourcePartner, PartnerConfig> = {
       { label: 'Languages', url: 'https://globalrecordings.net/en/languages' },
       { label: '5fish Audio', url: 'https://globalrecordings.net/en/5fish' },
       { label: 'Programs', url: 'https://globalrecordings.net/en/program' },
-    ],
-  },
-  dbs: {
-    id: 'dbs',
-    label: 'Digital Bible Society',
-    shortLabel: 'Digital Bible Society',
-    homeUrl: 'https://dbs.org/',
-    subtitle: 'Digital Bible Society · dbs.org',
-    Icon: Library,
-    shortcuts: [
-      { label: 'Home', url: 'https://dbs.org/' },
-      { label: 'Bibles Online', url: 'https://dbs.org/en/bibles/' },
-      { label: 'Libraries', url: 'https://dbs.org/en/libraries/' },
-      { label: 'Resources', url: 'https://dbs.org/en/resources/' },
     ],
   },
   biblecom: {
@@ -85,7 +70,7 @@ export const RESOURCE_PARTNERS: Record<ResourcePartner, PartnerConfig> = {
   },
 };
 
-const PARTNER_ORDER: ResourcePartner[] = ['grn', 'dbs', 'biblecom', 'prayasyougo'];
+const PARTNER_ORDER: ResourcePartner[] = ['grn', 'biblecom', 'prayasyougo'];
 
 interface HistoryState {
   stack: string[];
@@ -116,19 +101,16 @@ export function ResourcesHubView({
   const [partner, setPartner] = useState<ResourcePartner>(initialPartner);
   const [historyMap, setHistoryMap] = useState<Record<ResourcePartner, HistoryState>>({
     grn: { stack: [RESOURCE_PARTNERS.grn.homeUrl], index: 0 },
-    dbs: { stack: [RESOURCE_PARTNERS.dbs.homeUrl], index: 0 },
     biblecom: { stack: [RESOURCE_PARTNERS.biblecom.homeUrl], index: 0 },
     prayasyougo: { stack: [RESOURCE_PARTNERS.prayasyougo.homeUrl], index: 0 },
   });
   const [keys, setKeys] = useState<Record<ResourcePartner, number>>({
     grn: 0,
-    dbs: 0,
     biblecom: 0,
     prayasyougo: 0,
   });
   const [loadingMap, setLoadingMap] = useState<Record<ResourcePartner, boolean>>({
     grn: true,
-    dbs: true,
     biblecom: true,
     prayasyougo: true,
   });
@@ -268,68 +250,29 @@ export function ResourcesHubView({
 
         {/* Viewport Container (no horizontal overflow on phone — vertical scroll only) */}
         <div className="relative h-[66vh] min-h-[460px] w-full overflow-hidden bg-white dark:bg-[#111318]">
-          {partner === 'dbs' ? (
-            <div className="h-full w-full flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-[#0b1726] via-[#0e1f33] to-[#0b1726] text-white space-y-4">
-              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/10 ring-1 ring-white/20">
-                <Library className="h-7 w-7 text-sky-300" />
-              </div>
-              <div className="space-y-1.5 max-w-sm">
-                <h2 className="font-display text-xl font-bold">Digital Bible Society</h2>
-                <p className="text-xs font-medium text-sky-300">dbs.org</p>
-                <p className="text-xs text-slate-300 leading-relaxed pt-1">
-                  <strong>dbs.org</strong> enforces strict browser security (<code className="text-[11px] bg-white/10 px-1 rounded">X-Frame-Options: SAMEORIGIN</code> and Cloudflare protection), so it blocks being embedded inside another app&apos;s frame. Tap below to open the exact <strong>dbs.org</strong> page directly.
-                </p>
-              </div>
-              <a
-                href={activeUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 rounded-full bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold px-6 py-2.5 text-sm shadow-lg transition-colors"
-              >
-                Open dbs.org
-                <ExternalLink className="h-4 w-4" />
-              </a>
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-                {cfg.shortcuts.map((sc) => (
-                  <a
-                    key={sc.url}
-                    href={sc.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="rounded-full bg-white/10 hover:bg-white/20 px-3 py-1 text-[11px] font-medium text-slate-200 transition-colors"
-                  >
-                    {sc.label}
-                  </a>
-                ))}
-              </div>
+          {isLoading && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-[#f8fafd] dark:bg-[#111318] z-10 pointer-events-none">
+              <PartnerIcon className="h-6 w-6 text-[var(--accent)] animate-pulse" />
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Loading {cfg.shortLabel}…
+              </p>
             </div>
-          ) : (
-            <>
-              {isLoading && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-[#f8fafd] dark:bg-[#111318] z-10 pointer-events-none">
-                  <PartnerIcon className="h-6 w-6 text-[var(--accent)] animate-pulse" />
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Loading {cfg.shortLabel}…
-                  </p>
-                </div>
-              )}
-              <div className="w-full h-full overflow-hidden">
-                <iframe
-                  key={`${partner}_${activeKey}_${desktopFit ? 'fit' : 'mob'}`}
-                  src={activeUrl}
-                  title={cfg.label}
-                  onLoad={() => setLoadingMap((prev) => ({ ...prev, [partner]: false }))}
-                  className={
-                    desktopFit
-                      ? 'border-0 origin-top-left w-[150%] h-[150%] scale-[0.6667] sm:w-full sm:h-full sm:scale-100'
-                      : 'w-full h-full border-0'
-                  }
-                  allow="autoplay; fullscreen; clipboard-read; clipboard-write"
-                  referrerPolicy="no-referrer-when-downgrade"
-                />
-              </div>
-            </>
           )}
+          <div className="w-full h-full overflow-hidden">
+            <iframe
+              key={`${partner}_${activeKey}_${desktopFit ? 'fit' : 'mob'}`}
+              src={activeUrl}
+              title={cfg.label}
+              onLoad={() => setLoadingMap((prev) => ({ ...prev, [partner]: false }))}
+              className={
+                desktopFit
+                  ? 'border-0 origin-top-left w-[150%] h-[150%] scale-[0.6667] sm:w-full sm:h-full sm:scale-100'
+                  : 'w-full h-full border-0'
+              }
+              allow="autoplay; fullscreen; clipboard-read; clipboard-write"
+              referrerPolicy="no-referrer-when-downgrade"
+            />
+          </div>
         </div>
 
         {/* Bottom Browser Navigation Bar (familiar phone browser feel) */}
@@ -408,7 +351,7 @@ export function ResourcesHubView({
       </section>
 
       <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1 leading-relaxed">
-        Desktop Fit scales embedded sites smoothly to fit your phone width with vertical scrolling only. For sites that block embedding (such as dbs.org), tap Open dbs.org or the external browser icon.
+        Desktop Fit scales embedded sites smoothly to fit your phone width with vertical scrolling only.
       </p>
     </div>
   );
